@@ -83,6 +83,12 @@ void populateHardcodedUsbDevices() {
     for(auto pid: G305DevPids) {
         add(ORBBEC_DEVICE_VID, pid);
     }
+    for(auto pid: P157GDevPids) {
+        add(ORBBEC_DEVICE_VID, pid);
+    }
+    for(auto pid: P257GDevPids) {
+        add(ORBBEC_DEVICE_VID, pid);
+    }
     for(auto pid: OpenNIDevPids) {
         add(ORBBEC_DEVICE_VID, pid);
     }

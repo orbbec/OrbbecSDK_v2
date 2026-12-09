@@ -102,6 +102,7 @@ typedef enum {
     OB_DISP_PACK_ORIGINAL_NEW     = 2,  // MX6600 Parallax
     OB_DISP_PACK_GEMINI2XL        = 3,  // Gemini2XL parallax
     OB_DISP_PACK_MX6800_MONOCULAR = 4,  // MX6800 monocular
+    OB_DISP_PACK_PHYSIS           = 5,  // Physis disparity in pixels multiplied by 100
 } OBDisparityPackMode;
 
 /**
@@ -126,6 +127,33 @@ typedef struct {
     OBCameraDistortion_Internal rgbDistortion;  ///< Distortion parameters for color camera
     OBD2CTransform              transform;      ///< Rotation/transformation matrix
 } OBCameraParam_Internal_V0;
+
+/**
+ *@brief Firmware calibration parameters used by Physis
+ */
+typedef struct CustomAlignParams {
+    int32_t resolutionLeftRight[2];
+    float   focalLengthLeft[2];
+    float   principalPointLeft[2];
+    float   distortionLeft[8];
+
+    float focalLengthRight[2];
+    float principalPointRight[2];
+    float distortionRight[8];
+
+    float rotationLeftRight[9];
+    float translationLeftRight[3];
+
+    bool    hasRGB;
+    int32_t resolutionRGB[2];
+    float   focalLengthRGB[2];
+    float   principalPointRGB[2];
+    float   distortionRGB[8];
+    float   rotationLeftRGB[9];
+    float   translationLeftRGB[3];
+
+    float temperaturesLeftRight[2];
+} CustomAlignParams, custom_align_param;
 
 /**
  * @brief Depth alignment rectify parameter

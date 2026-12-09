@@ -30,6 +30,16 @@ std::shared_ptr<IFirmwareUpdateGuard> FirmwareUpdateGuardFactory::create() {
         guard->addGuard(std::make_shared<HeardbeatGuard>(getOwner()));
         return guard;
     }
+    else if(isDeviceInOrbbecSeries(P157GDevPids, vid, pid)) {
+        guard->addGuard(std::make_shared<GlobalTimestampGuard>(getOwner()));
+        guard->addGuard(std::make_shared<HeardbeatGuard>(getOwner()));
+        return guard;
+    }
+    else if(isDeviceInOrbbecSeries(P257GDevPids, vid, pid)) {
+        guard->addGuard(std::make_shared<GlobalTimestampGuard>(getOwner()));
+        guard->addGuard(std::make_shared<HeardbeatGuard>(getOwner()));
+        return guard;
+    }
     else if(vid == ORBBEC_DEVICE_VID) {
         if(std::find(Gemini2DevPids.begin(), Gemini2DevPids.end(), pid) != Gemini2DevPids.end()) {
             guard->addGuard(std::make_shared<GlobalTimestampGuard>(getOwner()));

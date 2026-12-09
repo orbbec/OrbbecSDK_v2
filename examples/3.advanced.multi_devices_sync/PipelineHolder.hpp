@@ -4,15 +4,20 @@
 #include <libobsensor/ObSensor.hpp>
 #include <mutex>
 #include <string>
+#include <vector>
 
 struct StreamProfileRequest {
-    int         width  = 0;
-    int         height = 0;
-    double      fps    = 0;
-    std::string format;
+    OBSensorType sensor = OB_SENSOR_UNKNOWN;
+    std::string  name;
+    int          width  = 0;
+    int          height = 0;
+    double       fps    = 0;
+    std::string  format;
 };
 
-OBFormat stringToOBFormat(const std::string &formatString);
+OBFormat     stringToOBFormat(const std::string &formatString);
+std::string  sensorTypeToName(OBSensorType sensor);
+OBFrameType  sensorTypeToFrameType(OBSensorType sensor);
 
 class PipelineHolder {
 public:
@@ -24,8 +29,9 @@ public:
     void startStream();
     void stopStream();
 
-    void setFrameCallback(FrameCallback cb);
-    void setStreamConfig(const StreamProfileRequest &depth, const StreamProfileRequest &color);
+    void                                     setFrameCallback(FrameCallback cb);
+    void                                     setStreamConfigs(const std::vector<StreamProfileRequest> &streams);
+    const std::vector<StreamProfileRequest> &getStreamConfigs() const;
 
     std::shared_ptr<ob::FrameSet> getLatestFrameSet();
 
@@ -53,8 +59,7 @@ private:
     std::string                   deviceSN_;
     int                           deviceIndex_;
 
-    StreamProfileRequest depthRequest_;
-    StreamProfileRequest colorRequest_;
+    std::vector<StreamProfileRequest> streamRequests_;
 
     std::atomic<bool> streaming_{ false };
 

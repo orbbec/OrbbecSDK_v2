@@ -1,6 +1,6 @@
 #include "PipelineHolder.hpp"
 #include <iostream>
-#include <sstream>
+#include <stdexcept>
 #include <unordered_map>
 
 OBFormat stringToOBFormat(const std::string &formatString) {
@@ -20,7 +20,8 @@ OBFormat stringToOBFormat(const std::string &formatString) {
         { "OB_FORMAT_BGRA", OB_FORMAT_BGRA },   { "OB_FORMAT_Z16", OB_FORMAT_Z16 },
         { "OB_FORMAT_YV12", OB_FORMAT_YV12 },   { "OB_FORMAT_BA81", OB_FORMAT_BA81 },
         { "OB_FORMAT_RGBA", OB_FORMAT_RGBA },   { "OB_FORMAT_BYR2", OB_FORMAT_BYR2 },
-        { "OB_FORMAT_RW16", OB_FORMAT_RW16 },   { "OB_FORMAT_Y12C4", OB_FORMAT_Y12C4 },
+        { "OB_FORMAT_RW16", OB_FORMAT_RW16 },   { "OB_FORMAT_RW10", OB_FORMAT_RW10 },
+        { "OB_FORMAT_Y12C4", OB_FORMAT_Y12C4 },
     };
     auto it = formatMap.find(formatString);
     if(it != formatMap.end()) {
@@ -44,9 +45,58 @@ void PipelineHolder::setFrameCallback(FrameCallback cb) {
     userCallback_ = cb;
 }
 
-void PipelineHolder::setStreamConfig(const StreamProfileRequest &depth, const StreamProfileRequest &color) {
-    depthRequest_ = depth;
-    colorRequest_ = color;
+void PipelineHolder::setStreamConfigs(const std::vector<StreamProfileRequest> &streams) {
+    streamRequests_ = streams;
+}
+
+std::string sensorTypeToName(OBSensorType sensor) {
+    switch(sensor) {
+    case OB_SENSOR_DEPTH:
+        return "depth";
+    case OB_SENSOR_COLOR:
+        return "color";
+    case OB_SENSOR_COLOR_LEFT:
+        return "color_left";
+    case OB_SENSOR_COLOR_RIGHT:
+        return "color_right";
+    case OB_SENSOR_IR:
+        return "ir";
+    case OB_SENSOR_IR_LEFT:
+        return "ir_left";
+    case OB_SENSOR_IR_RIGHT:
+        return "ir_right";
+    case OB_SENSOR_CONFIDENCE:
+        return "confidence";
+    default:
+        throw std::invalid_argument("Unsupported sensor type: " + std::to_string(static_cast<int>(sensor)));
+    }
+}
+
+OBFrameType sensorTypeToFrameType(OBSensorType sensor) {
+    switch(sensor) {
+    case OB_SENSOR_DEPTH:
+        return OB_FRAME_DEPTH;
+    case OB_SENSOR_COLOR:
+        return OB_FRAME_COLOR;
+    case OB_SENSOR_COLOR_LEFT:
+        return OB_FRAME_COLOR_LEFT;
+    case OB_SENSOR_COLOR_RIGHT:
+        return OB_FRAME_COLOR_RIGHT;
+    case OB_SENSOR_IR:
+        return OB_FRAME_IR;
+    case OB_SENSOR_IR_LEFT:
+        return OB_FRAME_IR_LEFT;
+    case OB_SENSOR_IR_RIGHT:
+        return OB_FRAME_IR_RIGHT;
+    case OB_SENSOR_CONFIDENCE:
+        return OB_FRAME_CONFIDENCE;
+    default:
+        throw std::invalid_argument("Unsupported sensor type: " + std::to_string(static_cast<int>(sensor)));
+    }
+}
+
+const std::vector<StreamProfileRequest> &PipelineHolder::getStreamConfigs() const {
+    return streamRequests_;
 }
 
 void PipelineHolder::startStream() {
@@ -55,11 +105,14 @@ void PipelineHolder::startStream() {
     }
 
     try {
-        std::shared_ptr<ob::Config> config      = std::make_shared<ob::Config>();
-        OBFormat                    depthFormat = depthRequest_.format.empty() ? OB_FORMAT_ANY : stringToOBFormat(depthRequest_.format);
-        config->enableVideoStream(OB_SENSOR_DEPTH, depthRequest_.width, depthRequest_.height, static_cast<uint32_t>(depthRequest_.fps), depthFormat);
-        OBFormat colorFormat = colorRequest_.format.empty() ? OB_FORMAT_ANY : stringToOBFormat(colorRequest_.format);
-        config->enableVideoStream(OB_SENSOR_COLOR, colorRequest_.width, colorRequest_.height, static_cast<uint32_t>(colorRequest_.fps), colorFormat);
+        if(streamRequests_.empty()) {
+            throw std::invalid_argument("No streams configured for device " + deviceSN_);
+        }
+        std::shared_ptr<ob::Config> config = std::make_shared<ob::Config>();
+        for(const auto &request: streamRequests_) {
+            OBFormat format = request.format.empty() ? OB_FORMAT_ANY : stringToOBFormat(request.format);
+            config->enableVideoStream(request.sensor, request.width, request.height, static_cast<uint32_t>(request.fps), format);
+        }
 
         pipeline_->start(config, [this](std::shared_ptr<ob::FrameSet> frameSet) { onFrameSet(frameSet); });
 
@@ -68,8 +121,10 @@ void PipelineHolder::startStream() {
     }
     catch(ob::Error &e) {
         std::cerr << "starting stream failed: " << deviceSN_ << std::endl;
-        std::cerr << "function:" << e.getName() << "\nargs:" << e.getArgs() << "\nmessage:" << e.what() << "\nstatus:" << e.getStatus()
-                  << "\ntype:" << e.getExceptionType() << std::endl;
+        std::cerr << "function:" << e.getName() << "\nargs:" << e.getArgs() << "\nmessage:" << e.what() << "\nstatus:" << e.getStatus() << "\ntype:" << e.getExceptionType() << std::endl;
+    }
+    catch(const std::exception &e) {
+        std::cerr << "starting stream failed: " << deviceSN_ << ", " << e.what() << std::endl;
     }
 }
 
@@ -102,8 +157,7 @@ void PipelineHolder::stopStream() {
     }
     catch(ob::Error &e) {
         std::cerr << "stopping stream failed: " << deviceSN_ << std::endl;
-        std::cerr << "function:" << e.getName() << "\nargs:" << e.getArgs() << "\nmessage:" << e.what() << "\nstatus:" << e.getStatus()
-                  << "\ntype:" << e.getExceptionType() << std::endl;
+        std::cerr << "function:" << e.getName() << "\nargs:" << e.getArgs() << "\nmessage:" << e.what() << "\nstatus:" << e.getStatus() << "\ntype:" << e.getExceptionType() << std::endl;
     }
 
     std::lock_guard<std::mutex> lk(frameMutex_);

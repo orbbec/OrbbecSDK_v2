@@ -70,14 +70,6 @@ void DeviceBase::fetchDeviceInfo() {
     deviceInfo_->type_                = static_cast<uint16_t>(version.deviceType);
     deviceInfo_->supportedSdkVersion_ = version.sdkVersion;
 
-#ifdef __ANDROID__
-    // Android need to query usb connect type from port
-    auto depthPortInfo           = getSensorPortInfo(OB_SENSOR_DEPTH);
-    auto sourcePort              = getSourcePort(depthPortInfo);
-    auto uvcDevicePort           = std::dynamic_pointer_cast<UvcDevicePort>(sourcePort);
-    deviceInfo_->connectionType_ = uvcDevicePort->getUsbConnectType();
-#endif
-
     // remove the prefix "Orbbec " from the device name if contained
     if(deviceInfo_->name_.find("Orbbec ") == 0) {
         deviceInfo_->name_ = deviceInfo_->name_.substr(7);
@@ -85,14 +77,29 @@ void DeviceBase::fetchDeviceInfo() {
     deviceInfo_->fullName_ = "Orbbec " + deviceInfo_->name_;
 
 #ifdef __linux__
-    // todo: net device does not have backend type
-    auto sensorPortInfo = getSensorPortInfo(OB_SENSOR_DEPTH);
-    if(sensorPortInfo->portType == SOURCE_PORT_USB_UVC) {
-        auto port                 = getSourcePort(sensorPortInfo);
+    std::shared_ptr<const SourcePortInfo> uvcPortInfo;
+    for(const auto &entry: sensorPortInfos_) {
+        if(!entry.second || entry.second->portType != SOURCE_PORT_USB_UVC) {
+            continue;
+        }
+        uvcPortInfo = entry.second;
+        if(entry.first == OB_SENSOR_DEPTH) {
+            break;
+        }
+    }
+
+    deviceInfo_->backendType_ = OB_UVC_BACKEND_TYPE_AUTO;
+    if(uvcPortInfo) {
+        auto port                 = getSourcePort(uvcPortInfo);
         auto uvcPort              = std::dynamic_pointer_cast<UvcDevicePort>(port);
         deviceInfo_->backendType_ = uvcPort->getBackendType();
+#ifdef __ANDROID__
+        deviceInfo_->connectionType_ = uvcPort->getUsbConnectType();
+#endif
     }
-#else
+#elif defined(OS_MACOS)
+    deviceInfo_->backendType_ = OB_UVC_BACKEND_TYPE_LIBUVC;
+#elif defined(_WIN32)
     deviceInfo_->backendType_ = OB_UVC_BACKEND_TYPE_MSMF;
 #endif
 

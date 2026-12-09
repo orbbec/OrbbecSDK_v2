@@ -16,10 +16,12 @@
 #include <iostream>
 #include <mutex>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <sys/stat.h>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #if defined(_WIN32) || defined(__WIN32__) || defined(__NT__)
@@ -35,10 +37,9 @@
 constexpr const char *CONFIG_FILE = "./MultiDeviceSyncConfig.json";
 
 struct DeviceConfigInfo {
-    std::string             deviceSN;
-    OBMultiDeviceSyncConfig syncConfig;
-    StreamProfileRequest    depthProfile;
-    StreamProfileRequest    colorProfile;
+    std::string                       deviceSN;
+    OBMultiDeviceSyncConfig           syncConfig;
+    std::vector<StreamProfileRequest> streams;
 };
 
 struct LatchedTs {
@@ -55,16 +56,18 @@ std::vector<std::shared_ptr<PipelineHolder>>   pipelineHolderList;
 static bool                                    gHeartbeatEnable = false;
 
 static std::atomic<bool> quitStreamPreview(false);
-static std::atomic<bool> sigintFlag(false);
 
 bool                  loadConfigFile();
 int                   configMultiDeviceSync();
 void                  startDeviceStreams(const std::vector<std::shared_ptr<ob::Device>> &devices, int startIndex);
 std::string           OBSyncModeToString(const OBMultiDeviceSyncMode syncMode);
+OBSensorType          streamKeyToSensorType(const std::string &streamKey);
 OBMultiDeviceSyncMode stringToOBSyncMode(const std::string &modeString);
 std::string           readFileContent(const char *filePath);
 int                   strcmpNocase(const char *str0, const char *str1);
 void                  handleKeyPress(int key);
+void                  printSyncMonitor(const std::unordered_map<std::string, std::vector<LatchedTs>> &timestamps, int64_t halfGapUs, bool useGlobal,
+                                       std::unordered_map<std::string, std::vector<LatchedTs>> &lastPrinted);
 int                   testMultiDeviceSync(bool headless);
 void                  onSigint(int);
 
@@ -130,10 +133,6 @@ catch(ob::Error &e) {
     ob_smpl::waitForKeyPressed();
     exit(EXIT_FAILURE);
 }
-catch(std::exception &e) {
-    std::cerr << "Error: " << e.what() << std::endl;
-    exit(EXIT_FAILURE);
-}
 
 int configMultiDeviceSync() {
     try {
@@ -150,29 +149,40 @@ int configMultiDeviceSync() {
         }
 
         auto devList  = context.queryDeviceList();
-        int  devCount = devList->deviceCount();
-        for(int i = 0; i < devCount; i++) {
-            configDevList.push_back(devList->getDevice(i));
-        }
-
-        if(configDevList.empty()) {
+        auto devCount = devList->deviceCount();
+        if(devCount == 0) {
             std::cerr << "Device list is empty. please check device connection state" << std::endl;
             return -1;
         }
 
-        int notFoundCount = 0;
+        std::vector<std::shared_ptr<ob::Device>> selectedDevices;
+        int                                      notFoundCount = 0;
         for(const auto &config: deviceConfigList) {
-            auto it = std::find_if(configDevList.begin(), configDevList.end(), [&](const std::shared_ptr<ob::Device> &device) {
-                auto sn = device->getDeviceInfo()->serialNumber();
-                return strcmpNocase(sn, config->deviceSN.c_str()) == 0;
-            });
-            if(it == configDevList.end()) {
+            auto deviceIndex = devCount;
+            for(uint32_t i = 0; i < devCount; ++i) {
+                if(strcmpNocase(devList->getSerialNumber(i), config->deviceSN.c_str()) == 0) {
+                    deviceIndex = i;
+                    break;
+                }
+            }
+            if(deviceIndex == devCount) {
                 std::cerr << "ERROR: Device SN " << config->deviceSN << " not found in connected devices!" << std::endl;
                 notFoundCount++;
                 continue;
             }
+            selectedDevices.push_back(devList->getDevice(deviceIndex));
+        }
 
-            auto device = (*it);
+        if(notFoundCount > 0) {
+            std::cerr << notFoundCount << " device(s) not found. All devices must be connected." << std::endl;
+            return -1;
+        }
+
+        configDevList = selectedDevices;
+        streamDevList = selectedDevices;
+        for(size_t i = 0; i < deviceConfigList.size(); ++i) {
+            const auto &config = deviceConfigList[i];
+            auto        device = selectedDevices[i];
             device->setMultiDeviceSyncConfig(config->syncConfig);
 
             auto curConfig = device->getMultiDeviceSyncConfig();
@@ -184,13 +194,6 @@ int configMultiDeviceSync() {
             std::cout << "  triggerOutEnable: " << (curConfig.triggerOutEnable ? "true" : "false") << std::endl;
             std::cout << "  triggerOutDelayUs: " << (int)curConfig.triggerOutDelayUs << std::endl;
             std::cout << "  framesPerTrigger: " << (int)curConfig.framesPerTrigger << std::endl;
-
-            streamDevList.push_back(device);
-        }
-
-        if(notFoundCount > 0) {
-            std::cerr << notFoundCount << " device(s) not found. All devices must be connected." << std::endl;
-            return -1;
         }
 
         return 0;
@@ -208,11 +211,25 @@ void startDeviceStreams(const std::vector<std::shared_ptr<ob::Device>> &devices,
         auto sn       = dev->getDeviceInfo()->serialNumber();
         auto configIt = std::find_if(deviceConfigList.begin(), deviceConfigList.end(),
                                      [&](const std::shared_ptr<DeviceConfigInfo> &config) { return strcmpNocase(config->deviceSN.c_str(), sn) == 0; });
-        if(configIt != deviceConfigList.end()) {
-            holder->setStreamConfig((*configIt)->depthProfile, (*configIt)->colorProfile);
+        if(configIt == deviceConfigList.end()) {
+            std::cout << "Skip device without stream configuration: " << sn << std::endl;
+            continue;
         }
+        holder->setStreamConfigs((*configIt)->streams);
         pipelineHolderList.push_back(holder);
         startIndex++;
+    }
+}
+
+void syncStreamingDeviceClocks() {
+    std::cout << "Syncing device clocks..." << std::endl;
+    for(const auto &device: streamDevList) {
+        try {
+            device->timerSyncWithHost();
+        }
+        catch(const ob::Error &e) {
+            std::cerr << "Sync device clock failed: " << e.what() << std::endl;
+        }
     }
 }
 
@@ -246,14 +263,15 @@ void handleKeyPress(int key) {
         }
     }
     else if(key == 's' || key == 'S') {
-        std::cout << "Syncing device clocks..." << std::endl;
-        context.enableDeviceClockSync(0);
+        syncStreamingDeviceClocks();
     }
 }
 
 void shutdownStreams() {
+    for(auto &holder: pipelineHolderList) {
+        holder->stopStream();
+    }
     gTimestampBuffer.setRecording(false);
-    gTimestampBuffer.stopBackgroundFlush();
     gTimestampBuffer.release();
 
     std::cout << "\n========== Device Info (Stop) ==========" << std::endl;
@@ -267,9 +285,6 @@ void shutdownStreams() {
     }
     std::cout << "========================================\n" << std::endl;
 
-    for(auto &holder: pipelineHolderList) {
-        holder->stopStream();
-    }
     pipelineHolderList.clear();
     streamDevList.clear();
     configDevList.clear();
@@ -321,46 +336,45 @@ static bool sameLatchedTs(const std::vector<LatchedTs> &a, const std::vector<Lat
     return true;
 }
 
-void printSyncMonitor(const std::vector<LatchedTs> &depthTs, const std::vector<LatchedTs> &colorTs, int64_t halfGapUs, bool useGlobal,
-                      std::vector<LatchedTs> &lastPrintedDepth, std::vector<LatchedTs> &lastPrintedColor) {
-    bool colorOk = isSameMoment(colorTs, halfGapUs, useGlobal);
-    bool depthOk = isSameMoment(depthTs, halfGapUs, useGlobal);
-    if(!colorOk || !depthOk) {
-        return;
-    }
-    // Skip printing when no new frames arrived since the last print (e.g. waiting for the next software trigger)
-    if(sameLatchedTs(depthTs, lastPrintedDepth) && sameLatchedTs(colorTs, lastPrintedColor)) {
-        return;
-    }
-    std::cout << "=================================================" << std::endl;
-    size_t n = depthTs.size();
-    for(size_t i = 0; i < n; ++i) {
-        if(i < depthTs.size()) {
-            std::cout << "Device#" << i << ", "
-                      << " depth(us) "
-                      << ", frame timestamp=" << depthTs[i].frame << ","
-                      << "global timestamp = " << depthTs[i].global << ","
-                      << "system timestamp = " << depthTs[i].system << std::endl;
+void printSyncMonitor(const std::unordered_map<std::string, std::vector<LatchedTs>> &timestamps, int64_t halfGapUs, bool useGlobal,
+                      std::unordered_map<std::string, std::vector<LatchedTs>> &lastPrinted) {
+    for(auto &entry: timestamps) {
+        auto &last = lastPrinted[entry.first];
+        if(!isSameMoment(entry.second, halfGapUs, useGlobal) || sameLatchedTs(entry.second, last)) {
+            continue;
         }
-        if(i < colorTs.size()) {
-            std::cout << "Device#" << i << ", "
-                      << " color(us) "
-                      << ", frame timestamp=" << colorTs[i].frame << ","
-                      << "global timestamp = " << colorTs[i].global << ","
-                      << "system timestamp = " << colorTs[i].system << std::endl;
+        std::cout << "Sync monitor [" << entry.first << "]" << std::endl;
+        for(size_t i = 0; i < entry.second.size(); ++i) {
+            const auto &ts = entry.second[i];
+            std::cout << "  Device#" << i << ": frame=" << ts.frame << ", global=" << ts.global << ", system=" << ts.system << std::endl;
         }
+        last = entry.second;
     }
-    lastPrintedDepth = depthTs;
-    lastPrintedColor = colorTs;
 }
 
 int testMultiDeviceSync(bool headless) {
+    // Keep the callback state alive until all pipelines stop, including on error.
+    std::vector<std::shared_ptr<ob::FrameSet>> latestFrames;
+    std::vector<std::mutex>                    frameMutexes;
     try {
+        if(deviceConfigList.empty() && !loadConfigFile()) {
+            return -1;
+        }
         if(streamDevList.empty()) {
             auto devList  = context.queryDeviceList();
-            int  devCount = devList->deviceCount();
-            for(int i = 0; i < devCount; i++) {
-                streamDevList.push_back(devList->getDevice(i));
+            auto devCount = devList->deviceCount();
+            for(const auto &config: deviceConfigList) {
+                auto deviceIndex = devCount;
+                for(uint32_t i = 0; i < devCount; ++i) {
+                    if(strcmpNocase(devList->getSerialNumber(i), config->deviceSN.c_str()) == 0) {
+                        deviceIndex = i;
+                        break;
+                    }
+                }
+                if(deviceIndex == devCount) {
+                    throw std::runtime_error("Configured device is not connected: " + config->deviceSN);
+                }
+                streamDevList.push_back(devList->getDevice(deviceIndex));
             }
         }
         if(streamDevList.empty()) {
@@ -374,7 +388,6 @@ int testMultiDeviceSync(bool headless) {
         }
         std::cout << "========================================\n" << std::endl;
         quitStreamPreview = false;
-        sigintFlag.store(false);
 
         std::vector<std::shared_ptr<ob::Device>> primaryDevices;
         std::vector<std::shared_ptr<ob::Device>> secondaryDevices;
@@ -413,15 +426,7 @@ int testMultiDeviceSync(bool headless) {
             std::cout << "Heartbeat " << (gHeartbeatEnable ? "enabled" : "disabled") << " for device: " << device->getDeviceInfo()->serialNumber() << std::endl;
         }
 
-        std::cout << "Syncing device clocks..." << std::endl;
-        for(const auto &device: streamDevList) {
-            try {
-                device->timerSyncWithHost();
-            }
-            catch(const ob::Error &e) {
-                std::cerr << "Sync device clock failed: " << e.what() << std::endl;
-            }
-        }
+        syncStreamingDeviceClocks();
 
         // Start secondary devices first so they wait for the primary trigger
         std::cout << "Secondary devices start..." << std::endl;
@@ -429,41 +434,45 @@ int testMultiDeviceSync(bool headless) {
 
         if(!primaryDevices.empty()) {
             std::cout << "Primary device start..." << std::endl;
-            startDeviceStreams(primaryDevices, static_cast<int>(secondaryDevices.size()));
+            startDeviceStreams(primaryDevices, static_cast<int>(pipelineHolderList.size()));
         }
 
-        std::vector<std::string> deviceSNs;
+        if(pipelineHolderList.empty()) {
+            throw std::runtime_error("No connected devices match the serial numbers in the configuration.");
+        }
+
+        std::vector<std::string>              deviceSNs;
+        std::vector<std::vector<std::string>> deviceStreamNames;
         for(auto &h: pipelineHolderList) {
             deviceSNs.push_back(h->getSerialNumber());
+            std::vector<std::string> names;
+            for(const auto &stream: h->getStreamConfigs()) {
+                names.push_back(stream.name);
+            }
+            deviceStreamNames.push_back(names);
         }
         const std::string outputDir = "./output";
         MKDIR(outputDir.c_str());
-        gTimestampBuffer.init(deviceSNs, outputDir);
+        gTimestampBuffer.init(deviceSNs, deviceStreamNames, outputDir);
 
         // Per-device frame exchange buffers: callback writes, main loop reads
-        std::vector<std::shared_ptr<ob::FrameSet>> latestFrames(pipelineHolderList.size());
-        std::vector<std::mutex>                    frameMutexes(pipelineHolderList.size());
+        latestFrames.resize(pipelineHolderList.size());
+        frameMutexes = std::vector<std::mutex>(pipelineHolderList.size());
 
         for(auto &holder: pipelineHolderList) {
-            auto h = holder;
+            auto *h = holder.get();
             holder->setFrameCallback([h, &latestFrames, &frameMutexes](std::shared_ptr<ob::FrameSet> frameSet) {
-                auto dFrame = frameSet->getFrame(OB_FRAME_DEPTH);
-                if(dFrame) {
-                    int64_t frameNum = -1;
-                    if(dFrame->hasMetadata(OB_FRAME_METADATA_TYPE_FRAME_NUMBER)) {
-                        frameNum = dFrame->getMetadataValue(OB_FRAME_METADATA_TYPE_FRAME_NUMBER);
+                for(const auto &stream: h->getStreamConfigs()) {
+                    auto frame = frameSet->getFrame(sensorTypeToFrameType(stream.sensor));
+                    if(!frame) {
+                        continue;
                     }
-                    gTimestampBuffer.pushDepthFrame(h->getDeviceIndex(), frameNum, dFrame->getIndex(), dFrame->getSystemTimeStampUs(), dFrame->getTimeStampUs(),
-                                                    dFrame->getGlobalTimeStampUs());
-                }
-                auto cFrame = frameSet->getFrame(OB_FRAME_COLOR);
-                if(cFrame) {
                     int64_t frameNum = -1;
-                    if(cFrame->hasMetadata(OB_FRAME_METADATA_TYPE_FRAME_NUMBER)) {
-                        frameNum = cFrame->getMetadataValue(OB_FRAME_METADATA_TYPE_FRAME_NUMBER);
+                    if(frame->hasMetadata(OB_FRAME_METADATA_TYPE_FRAME_NUMBER)) {
+                        frameNum = frame->getMetadataValue(OB_FRAME_METADATA_TYPE_FRAME_NUMBER);
                     }
-                    gTimestampBuffer.pushColorFrame(h->getDeviceIndex(), frameNum, cFrame->getIndex(), cFrame->getSystemTimeStampUs(), cFrame->getTimeStampUs(),
-                                                    cFrame->getGlobalTimeStampUs());
+                    gTimestampBuffer.pushFrame(h->getDeviceIndex(), stream.name, frameNum, frame->getIndex(), frame->getSystemTimeStampUs(),
+                                               frame->getTimeStampUs(), frame->getGlobalTimeStampUs());
                 }
 
                 // Store latest frame for rendering (thread-safe write)
@@ -480,12 +489,15 @@ int testMultiDeviceSync(bool headless) {
         std::cout << "Starting all device streams..." << std::endl;
         for(auto &holder: pipelineHolderList) {
             holder->startStream();
+            if(!holder->isStreaming()) {
+                throw std::runtime_error("Could not start streams for device " + holder->getSerialNumber());
+            }
         }
 
         gTimestampBuffer.startBackgroundFlush();
 
-        // Latch latest timestamps and detect frame rate from the first color frame
-        auto latchTimestamps = [&](std::vector<LatchedTs> &depthTs, std::vector<LatchedTs> &colorTs, uint32_t &streamFps, int64_t &halfGapUs) {
+        // Latch timestamps for each configured stream and detect frame rate from the first available video frame.
+        auto latchTimestamps = [&](std::unordered_map<std::string, std::vector<LatchedTs>> &timestamps, uint32_t &streamFps, int64_t &halfGapUs) {
             for(size_t i = 0; i < pipelineHolderList.size(); i++) {
                 std::shared_ptr<ob::FrameSet> frameSet;
                 {
@@ -496,44 +508,44 @@ int testMultiDeviceSync(bool headless) {
                     continue;
                 }
 
-                auto depthFrame = frameSet->getFrame(OB_FRAME_DEPTH);
-                auto colorFrame = frameSet->getFrame(OB_FRAME_COLOR);
-
-                if(depthFrame) {
-                    depthTs[i] = LatchedTs{ depthFrame->getTimeStampUs(), depthFrame->getGlobalTimeStampUs(), depthFrame->getSystemTimeStampUs() };
-                }
-                if(colorFrame) {
-                    colorTs[i] = LatchedTs{ colorFrame->getTimeStampUs(), colorFrame->getGlobalTimeStampUs(), colorFrame->getSystemTimeStampUs() };
-                }
-                if(streamFps == 0 && colorFrame) {
-                    auto sp = colorFrame->getStreamProfile();
+                for(const auto &stream: pipelineHolderList[i]->getStreamConfigs()) {
+                    auto frame = frameSet->getFrame(sensorTypeToFrameType(stream.sensor));
+                    if(!frame) {
+                        continue;
+                    }
+                    auto &streamTs = timestamps[stream.name];
+                    if(streamTs.empty()) {
+                        streamTs.resize(pipelineHolderList.size());
+                    }
+                    streamTs[i] = LatchedTs{ frame->getTimeStampUs(), frame->getGlobalTimeStampUs(), frame->getSystemTimeStampUs() };
+                    auto sp     = frame->getStreamProfile();
                     if(sp && sp->is<ob::VideoStreamProfile>()) {
-                        streamFps = sp->as<ob::VideoStreamProfile>()->getFps();
-                        if(streamFps > 0) {
-                            halfGapUs = 1000000LL / streamFps / 2;
+                        if(streamFps == 0) {
+                            streamFps = sp->as<ob::VideoStreamProfile>()->getFps();
+                            if(streamFps > 0) {
+                                halfGapUs = 1000000LL / streamFps / 2;
+                            }
                         }
                     }
                 }
             }
         };
 
-        std::vector<LatchedTs> depthTs(pipelineHolderList.size());
-        std::vector<LatchedTs> colorTs(pipelineHolderList.size());
-        std::vector<LatchedTs> lastPrintedDepthTs;
-        std::vector<LatchedTs> lastPrintedColorTs;
-        auto                   lastSyncLog = std::chrono::steady_clock::now();
-        uint32_t               streamFps   = 0;
-        int64_t                halfGapUs   = 0;
+        std::unordered_map<std::string, std::vector<LatchedTs>> timestamps;
+        std::unordered_map<std::string, std::vector<LatchedTs>> lastPrintedTimestamps;
+        auto                                                    lastSyncLog = std::chrono::steady_clock::now();
+        uint32_t                                                streamFps   = 0;
+        int64_t                                                 halfGapUs   = 0;
 
         if(headless) {
             std::cout << "Headless mode: no preview window. Press Ctrl+C to stop and exit." << std::endl;
             while(!quitStreamPreview.load()) {
-                latchTimestamps(depthTs, colorTs, streamFps, halfGapUs);
+                latchTimestamps(timestamps, streamFps, halfGapUs);
 
                 auto now = std::chrono::steady_clock::now();
                 if(now - lastSyncLog >= std::chrono::seconds(1)) {
                     lastSyncLog = now;
-                    printSyncMonitor(depthTs, colorTs, halfGapUs, useGlobalTimestamp, lastPrintedDepthTs, lastPrintedColorTs);
+                    printSyncMonitor(timestamps, halfGapUs, useGlobalTimestamp, lastPrintedTimestamps);
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
             }
@@ -541,13 +553,13 @@ int testMultiDeviceSync(bool headless) {
         else {
             ob_smpl::CVWindow win("MultiDeviceSyncViewer", 1600, 900, ob_smpl::ARRANGE_GRID);
             win.setKeyPrompt("'S': syncDevicesTime, 'T': software trigger, 'ESC': quit");
-            win.setKeyPressedCallback([&](int key) { handleKeyPress(key); });
+            win.setKeyPressedCallback(handleKeyPress);
             win.setShowInfo(true);
             win.setShowSyncTimeInfo(true);
 
             std::vector<std::shared_ptr<const ob::Frame>> renderFrames;
             while(win.run() && !quitStreamPreview.load()) {
-                latchTimestamps(depthTs, colorTs, streamFps, halfGapUs);
+                latchTimestamps(timestamps, streamFps, halfGapUs);
 
                 for(size_t i = 0; i < pipelineHolderList.size(); i++) {
                     std::shared_ptr<ob::FrameSet> frameSet;
@@ -560,13 +572,11 @@ int testMultiDeviceSync(bool headless) {
                     }
 
                     renderFrames.clear();
-                    auto depthFrame = frameSet->getFrame(OB_FRAME_DEPTH);
-                    auto colorFrame = frameSet->getFrame(OB_FRAME_COLOR);
-                    if(depthFrame) {
-                        renderFrames.push_back(depthFrame);
-                    }
-                    if(colorFrame) {
-                        renderFrames.push_back(colorFrame);
+                    for(const auto &stream: pipelineHolderList[i]->getStreamConfigs()) {
+                        auto frame = frameSet->getFrame(sensorTypeToFrameType(stream.sensor));
+                        if(frame) {
+                            renderFrames.push_back(frame);
+                        }
                     }
                     if(!renderFrames.empty()) {
                         win.pushFramesToView(renderFrames, static_cast<int>(i + 1));
@@ -576,7 +586,7 @@ int testMultiDeviceSync(bool headless) {
                 auto now = std::chrono::steady_clock::now();
                 if(now - lastSyncLog >= std::chrono::seconds(1)) {
                     lastSyncLog = now;
-                    printSyncMonitor(depthTs, colorTs, halfGapUs, useGlobalTimestamp, lastPrintedDepthTs, lastPrintedColorTs);
+                    printSyncMonitor(timestamps, halfGapUs, useGlobalTimestamp, lastPrintedTimestamps);
                 }
             }
         }
@@ -588,6 +598,11 @@ int testMultiDeviceSync(bool headless) {
     catch(ob::Error &e) {
         std::cerr << "function:" << e.getName() << "\nargs:" << e.getArgs() << "\nmessage:" << e.what() << "\nstatus:" << e.getStatus()
                   << "\ntype:" << e.getExceptionType() << std::endl;
+        shutdownStreams();
+        return -1;
+    }
+    catch(const std::exception &e) {
+        std::cerr << "Error: " << e.what() << std::endl;
         shutdownStreams();
         return -1;
     }
@@ -607,6 +622,8 @@ std::string readFileContent(const char *filePath) {
 
 bool loadConfigFile() {
     deviceConfigList.clear();
+    std::vector<std::shared_ptr<DeviceConfigInfo>> parsedDeviceConfigList;
+    bool                                           parsedHeartbeatEnable = false;
     int                               deviceCount   = 0;
     std::shared_ptr<DeviceConfigInfo> devConfigInfo = nullptr;
     cJSON                            *deviceElem    = nullptr;
@@ -629,9 +646,8 @@ bool loadConfigFile() {
 
     cJSON *heartbeatElem = cJSON_GetObjectItem(rootElem, "heartbeatEnable");
     if(cJSON_IsBool(heartbeatElem)) {
-        gHeartbeatEnable = (bool)heartbeatElem->valueint;
+        parsedHeartbeatEnable = (bool)heartbeatElem->valueint;
     }
-    std::cout << "config: heartbeatEnable=" << (gHeartbeatEnable ? "true" : "false") << std::endl;
 
     cJSON *devicesElem = cJSON_GetObjectItem(rootElem, "devices");
     cJSON_ArrayForEach(deviceElem, devicesElem) {
@@ -693,44 +709,66 @@ bool loadConfigFile() {
         }
 
         cJSON *streamConfigElem = cJSON_GetObjectItem(deviceElem, "streamConfig");
-        if(cJSON_IsObject(streamConfigElem)) {
-            const char *sensorNames[] = { "depth", "color" };
-            for(const char *sensorName: sensorNames) {
-                StreamProfileRequest &request    = (strcmp(sensorName, "depth") == 0) ? devConfigInfo->depthProfile : devConfigInfo->colorProfile;
-                cJSON                *sensorElem = cJSON_GetObjectItemCaseSensitive(streamConfigElem, sensorName);
-                if(!cJSON_IsObject(sensorElem)) {
-                    continue;
+        if(!cJSON_IsObject(streamConfigElem)) {
+            std::cerr << "Device SN " << devConfigInfo->deviceSN << " must provide a streamConfig object" << std::endl;
+            cJSON_Delete(rootElem);
+            return false;
+        }
+
+        cJSON *streamElem = nullptr;
+        cJSON_ArrayForEach(streamElem, streamConfigElem) {
+            const char          *sensorName = streamElem->string;
+            StreamProfileRequest request;
+            request.sensor = streamKeyToSensorType(sensorName);
+            if(request.sensor == OB_SENSOR_UNKNOWN) {
+                std::cerr << "Unknown stream key '" << sensorName << "' for device SN " << devConfigInfo->deviceSN << std::endl;
+                cJSON_Delete(rootElem);
+                return false;
+            }
+            if(!cJSON_IsObject(streamElem)) {
+                std::cerr << "Stream profile '" << sensorName << "' must be an object for device SN " << devConfigInfo->deviceSN << std::endl;
+                cJSON_Delete(rootElem);
+                return false;
+            }
+            request.name = sensorTypeToName(request.sensor);
+            if(std::any_of(devConfigInfo->streams.begin(), devConfigInfo->streams.end(),
+                           [&](const StreamProfileRequest &item) { return item.sensor == request.sensor; })) {
+                std::cerr << "Duplicate sensor '" << sensorName << "' for device SN " << devConfigInfo->deviceSN << std::endl;
+                cJSON_Delete(rootElem);
+                return false;
+            }
+            cJSON *numberElem = cJSON_GetObjectItemCaseSensitive(streamElem, "width");
+            if(cJSON_IsNumber(numberElem))
+                request.width = numberElem->valueint;
+            numberElem = cJSON_GetObjectItemCaseSensitive(streamElem, "height");
+            if(cJSON_IsNumber(numberElem))
+                request.height = numberElem->valueint;
+            numberElem = cJSON_GetObjectItemCaseSensitive(streamElem, "fps");
+            if(cJSON_IsNumber(numberElem))
+                request.fps = numberElem->valuedouble;
+            cJSON *formatElem = cJSON_GetObjectItemCaseSensitive(streamElem, "format");
+            if(cJSON_IsString(formatElem) && formatElem->valuestring != nullptr) {
+                try {
+                    stringToOBFormat(formatElem->valuestring);
+                    request.format = formatElem->valuestring;
                 }
-                cJSON *numberElem = cJSON_GetObjectItemCaseSensitive(sensorElem, "width");
-                if(cJSON_IsNumber(numberElem)) {
-                    request.width = numberElem->valueint;
-                }
-                numberElem = cJSON_GetObjectItemCaseSensitive(sensorElem, "height");
-                if(cJSON_IsNumber(numberElem)) {
-                    request.height = numberElem->valueint;
-                }
-                numberElem = cJSON_GetObjectItemCaseSensitive(sensorElem, "fps");
-                if(cJSON_IsNumber(numberElem)) {
-                    request.fps = numberElem->valuedouble;
-                }
-                cJSON *strElem = cJSON_GetObjectItemCaseSensitive(sensorElem, "format");
-                if(cJSON_IsString(strElem) && strElem->valuestring != nullptr) {
-                    try {
-                        stringToOBFormat(std::string(strElem->valuestring));
-                        request.format = std::string(strElem->valuestring);
-                    }
-                    catch(const std::invalid_argument &e) {
-                        std::cerr << "Invalid format '" << strElem->valuestring << "' for device SN: " << devConfigInfo->deviceSN << ". " << e.what()
-                                  << std::endl;
-                        cJSON_Delete(rootElem);
-                        return false;
-                    }
+                catch(const std::invalid_argument &e) {
+                    std::cerr << "Invalid format '" << formatElem->valuestring << "' for device SN " << devConfigInfo->deviceSN << ". " << e.what()
+                              << std::endl;
+                    cJSON_Delete(rootElem);
+                    return false;
                 }
             }
+            devConfigInfo->streams.push_back(request);
+        }
+        if(devConfigInfo->streams.empty()) {
+            std::cerr << "streamConfig must enable at least one stream for device SN " << devConfigInfo->deviceSN << std::endl;
+            cJSON_Delete(rootElem);
+            return false;
         }
 
         if(OB_MULTI_DEVICE_SYNC_MODE_FREE_RUN != devConfigInfo->syncConfig.syncMode) {
-            deviceConfigList.push_back(devConfigInfo);
+            parsedDeviceConfigList.push_back(devConfigInfo);
         }
         else {
             std::cerr << "Invalid sync mode of deviceSN: " << devConfigInfo->deviceSN << std::endl;
@@ -738,7 +776,19 @@ bool loadConfigFile() {
         devConfigInfo = nullptr;
     }
     cJSON_Delete(rootElem);
+    deviceConfigList = std::move(parsedDeviceConfigList);
+    gHeartbeatEnable = parsedHeartbeatEnable;
+    std::cout << "config: heartbeatEnable=" << (gHeartbeatEnable ? "true" : "false") << std::endl;
     return true;
+}
+
+OBSensorType streamKeyToSensorType(const std::string &streamKey) {
+    static const std::unordered_map<std::string, OBSensorType> sensorTypes = {
+        { "depth", OB_SENSOR_DEPTH }, { "color", OB_SENSOR_COLOR },     { "color_left", OB_SENSOR_COLOR_LEFT }, { "color_right", OB_SENSOR_COLOR_RIGHT },
+        { "ir", OB_SENSOR_IR },       { "ir_left", OB_SENSOR_IR_LEFT }, { "ir_right", OB_SENSOR_IR_RIGHT },     { "confidence", OB_SENSOR_CONFIDENCE },
+    };
+    auto it = sensorTypes.find(streamKey);
+    return it != sensorTypes.end() ? it->second : OB_SENSOR_UNKNOWN;
 }
 
 OBMultiDeviceSyncMode stringToOBSyncMode(const std::string &modeString) {
@@ -789,6 +839,5 @@ int strcmpNocase(const char *str0, const char *str1) {
 }
 
 void onSigint(int) {
-    sigintFlag.store(true);
     quitStreamPreview.store(true);
 }

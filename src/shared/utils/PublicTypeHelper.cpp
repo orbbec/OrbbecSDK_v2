@@ -43,6 +43,7 @@ bool getBytesPerPixelNoexcept(OBFormat format, float &bytesPerPixel) {
     case OB_FORMAT_UYVY:
     case OB_FORMAT_BYR2:
     case OB_FORMAT_RW16:
+    case OB_FORMAT_RW10:
         bytesPerPixel = 2.f;
         break;
     case OB_FORMAT_RGB:
@@ -480,6 +481,7 @@ const std::map<OBFormat, std::string> Format_Str_Map = {
     { OB_FORMAT_LIDAR_SPHERE_POINT, "LIDAR_SPHERE_POINT" },
     { OB_FORMAT_LIDAR_SCAN, "LIDAR_SCAN" },
     { OB_FORMAT_LIDAR_CALIBRATION, "LIDAR_CALIBRATION" },
+    { OB_FORMAT_RW10, "RW10" },
     { OB_FORMAT_UNKNOWN, "UNKNOWN" },
 };
 

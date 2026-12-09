@@ -64,6 +64,16 @@ bool ob_smpl_is_gemini305_device(int vid, int pid);
 bool ob_smpl_is_gemini305g_device(int vid, int pid, const char *connectionType);
 
 /**
+ * @brief Check if the device is a Physis 257g device.
+ *
+ * @param vid The vendor ID of the device.
+ * @param pid The product ID of the device.
+ * @return true if the device is a Physis 257g device.
+ * @return false otherwise.
+ */
+bool ob_smpl_is_physis257g_device(int vid, int pid);
+
+/**
  * @brief Check if the device is a Astra Mini device.
  *
  * @param vid The vendor ID of the device.

@@ -48,6 +48,30 @@ uint32_t convertToUvcCompatibleID(uint32_t propertyId) {
     case OB_PROP_COLOR_HDR_BOOL:
         return propertyId;
 
+    // Map right color IDs to standard controls; the accessor keeps its bound right port.
+    case OB_PROP_COLOR_RIGHT_AUTO_EXPOSURE_BOOL:
+        return OB_PROP_COLOR_AUTO_EXPOSURE_BOOL;
+    case OB_PROP_COLOR_RIGHT_EXPOSURE_INT:
+        return OB_PROP_COLOR_EXPOSURE_INT;
+    case OB_PROP_COLOR_RIGHT_GAIN_INT:
+        return OB_PROP_COLOR_GAIN_INT;
+    case OB_PROP_COLOR_RIGHT_AUTO_WHITE_BALANCE_BOOL:
+        return OB_PROP_COLOR_AUTO_WHITE_BALANCE_BOOL;
+    case OB_PROP_COLOR_RIGHT_WHITE_BALANCE_INT:
+        return OB_PROP_COLOR_WHITE_BALANCE_INT;
+    case OB_PROP_COLOR_RIGHT_BRIGHTNESS_INT:
+        return OB_PROP_COLOR_BRIGHTNESS_INT;
+    case OB_PROP_COLOR_RIGHT_SHARPNESS_INT:
+        return OB_PROP_COLOR_SHARPNESS_INT;
+    case OB_PROP_COLOR_RIGHT_SATURATION_INT:
+        return OB_PROP_COLOR_SATURATION_INT;
+    case OB_PROP_COLOR_RIGHT_CONTRAST_INT:
+        return OB_PROP_COLOR_CONTRAST_INT;
+    case OB_PROP_COLOR_RIGHT_BACKLIGHT_COMPENSATION_INT:
+        return OB_PROP_COLOR_BACKLIGHT_COMPENSATION_INT;
+    case OB_PROP_COLOR_RIGHT_POWER_LINE_FREQUENCY_INT:
+        return OB_PROP_COLOR_POWER_LINE_FREQUENCY_INT;
+
     default:
         THROW_UNSUPPORTED_OPERATION_EXCEPTION("Unsupported property requestId!");
     }

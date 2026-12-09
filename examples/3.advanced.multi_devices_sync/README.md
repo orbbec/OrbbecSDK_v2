@@ -133,10 +133,25 @@ if(multiDeviceSyncConfig.syncMode == OB_MULTI_DEVICE_SYNC_MODE_SOFTWARE_TRIGGERI
 | `syncConfig.triggerOutEnable` | bool | Yes | Device trigger signal output enable switch. With a star hub: enable on the primary device only. With a daisy-chain hub: enable on the primary and all secondary devices. Forcibly set to true in PRIMARY mode |
 | `syncConfig.triggerOutDelayUs` | int | Yes | Device trigger signal output delay (microseconds), typically 0 |
 | `syncConfig.framesPerTrigger` | int | Yes | Number of frames captured per trigger, only effective in software and hardware trigger modes |
-| `streamConfig` | object | No | Stream profile overrides; omit the whole section to use the SDK default profile |
-| `streamConfig.depth` / `streamConfig.color` | object | No | Per-sensor profile request. Each field is optional: `width`, `height`, `fps` (0 = not specified), `format` (empty = not specified, e.g. `"OB_FORMAT_Y16"`, `"OB_FORMAT_MJPG"`). Unspecified fields match any value; stream start fails if the device has no matching profile |
+| `streamConfig` | object | Yes | Stream profiles keyed by the names in the table below. Include at least one profile |
+| `width`, `height`, `fps`, `format` | profile fields | No | Omitted or zero dimensions and FPS, and an omitted format or `OB_FORMAT_ANY`, match any value. Streaming fails if the device has no matching profile |
 
 > **Note:** All devices must be configured with the same frame rate for each stream type. Multi-device frame grouping and pairing rely on a consistent frame interval; mixing frame rates across devices will lead to inaccurate synchronization and analysis results.
+
+**Stream configuration keys**
+
+For each device, add one object under `streamConfig` for each stream you want to enable. Use the key in the first column and set `width`, `height`, `fps`, and `format` to a profile supported by that device.
+
+| Key under `streamConfig` | SDK sensor |
+| --- | --- |
+| `depth` | `OB_SENSOR_DEPTH` |
+| `color` | `OB_SENSOR_COLOR` |
+| `color_left` | `OB_SENSOR_COLOR_LEFT` |
+| `color_right` | `OB_SENSOR_COLOR_RIGHT` |
+| `ir` | `OB_SENSOR_IR` |
+| `ir_left` | `OB_SENSOR_IR_LEFT` |
+| `ir_right` | `OB_SENSOR_IR_RIGHT` |
+| `confidence` | `OB_SENSOR_CONFIDENCE` |
 
 **`syncMode` available values:**
 
@@ -250,14 +265,18 @@ The multi-device synchronization results of six Gemini 335Lg devices on AGX Orin
 
 ## Timestamp CSV Output
 
-During streaming, each device and each sensor (depth/color) records its own timestamp CSV file under `./output/`:
+During streaming, each configured stream of each device records its own timestamp CSV file under `./output/`:
 
 ```text
 output/
   sync_depth_dev0_<SN>.csv
   sync_color_dev0_<SN>.csv
+  sync_color_left_dev0_<SN>.csv
+  sync_color_right_dev0_<SN>.csv
   sync_depth_dev1_<SN>.csv
   sync_color_dev1_<SN>.csv
+  sync_color_left_dev1_<SN>.csv
+  sync_color_right_dev1_<SN>.csv
   ...
 ```
 
@@ -265,18 +284,18 @@ Each file contains one row per captured frame:
 
 | Field | Description |
 | ----- | ----------- |
-| `row_id` | Sequential row index |
-| `sw_frame_num` | Software frame number from the SDK |
-| `hw_frame_num` | Hardware frame number; `-1` when the device does not support it |
-| `system_ts_us` | Host system timestamp (microseconds) |
-| `device_ts_us` | Device-side timestamp (microseconds) |
-| `global_ts_us` | Global timestamp on the host clock domain (microseconds); `0` when unsupported |
+| `rowId` | Sequential row index |
+| `swNum` | Software frame number from the SDK |
+| `hwNum` | Hardware frame number; `-1` when the device does not support it |
+| `systemUs` | Host system timestamp (microseconds) |
+| `deviceUs` | Device-side timestamp (microseconds) |
+| `globalUs` | Global timestamp on the host clock domain (microseconds); `0` when unsupported |
 
-> **Note:** Some devices do not provide a global timestamp (`global_ts_us` is all `0`) or a hardware frame number (`hw_frame_num` is `-1`). This is normal and expected.
+> **Note:** Some devices do not provide a global timestamp (`globalUs` is all `0`) or a hardware frame number (`hwNum` is `-1`). This is normal and expected.
 
 ## Sync Accuracy Analysis (Python)
 
-A standalone Python script evaluates synchronization accuracy from the recorded CSV files. It performs both **multi-device** checks (cross-device timestamp alignment) and **intra-device** checks (depth-color pairing offset and frame-drop detection):
+A standalone Python script evaluates synchronization accuracy from the recorded CSV files. It performs both **multi-device** checks (joint trigger-group alignment across devices) and **intra-device** checks (same-device stream-pair offsets and frame-drop detection):
 
 - **Script:** `scripts/analyze_sync.py` (also installed to the `bin/` directory together with the executable)
 - **No third-party dependencies** (Python standard library only)
@@ -300,50 +319,52 @@ python analyze_sync.py /path/to/csv_dir [options]
 | ------ | ------- | ----------- |
 | `[csv_dir]` | current directory | Directory with the `sync_*.csv` files |
 | `--fps` | auto | Frame rate used to compute the grouping tolerance (half-frame interval); auto-detects from the median frame interval, falls back to `30` when there is too little data |
-| `--threshold` | `5000` | In-group timestamp range (us) above which a matched group is flagged abnormal |
+| `--threshold` | `5000` | In-group timestamp range (us) at or above which a matched group is flagged abnormal |
 | `--ts-source` | `auto` | Time base for matching: `global` / `device` / `auto` (`auto` = global when valid, otherwise degrades to device) |
 | `--frame-num-source` | `auto` | Frame number used for drop detection: `hw` / `sw` / `auto` (`auto` = hw when valid, otherwise degrades to sw) |
 | `--output` | `<csv_dir>` | Base output directory; writes `analysis_multi_device/` and `analysis_per_device/` under it |
 
 **Time base selection:**
 
-- `global` (recommended): uses `global_ts_us`, all devices share the host clock domain.
-- `device`: uses `device_ts_us`, for devices that do not support a global timestamp. The script prints a RISK note: without clock sync during capture, cross-device diffs include clock offset/drift and are indicative only.
+- `global` (recommended): uses `globalUs`, all devices share the host clock domain.
+- `device`: uses `deviceUs`, for devices that do not support a global timestamp. The script prints a RISK note: without clock sync during capture, cross-device diffs include clock offset/drift and are indicative only.
 - `auto`: uses `global` when valid; otherwise degrades to `device` with a note.
 
 **Report sections:**
 
-1. **Multi-device** (per sensor, requires >= 2 devices): matched-group completeness, abnormal in-group timestamp range, and per-group matched CSV.
-2. **Intra-device** (per device): depth-color pairing count, global/device timestamp diff range, and per-stream dropped-frame counts (detailed drop positions go to `per_device_drops.csv`).
+1. **Multi-device** (requires >= 2 devices): the script groups one frame from each common stream on each device, then matches those groups across devices. Common streams have recorded frames on every participating device. The same `groupId` identifies the same matched group across sensor CSVs.
+2. **Intra-device** (per device): each pair of streams with recorded frames on the same device is analyzed separately. Detailed drop positions go to `per_device_drops.csv`.
 
 **Output files and field reference:**
 
 | File | Location | Description |
 | ---- | -------- | ----------- |
-| `sync_matched_<sensor>.csv` | `analysis_multi_device/` | One row per matched moment: group id, `diffGlobalUs`/`diffDeviceUs` (max-min across devices; empty when that time base is invalid), and each device's frame numbers and timestamps |
-| `sync_failed_<sensor>.csv` | `analysis_multi_device/` | One row per unmatched frame (anchor that found no partner within tolerance, or a frame skipped during a match); the frame itself was captured and is present in the original CSV, with full original columns: `sn, rowId, swNum, hwNum, systemUs, deviceUs, globalUs` |
-| `per_device_dev<N>_<SN>.csv` | `analysis_per_device/` | One row per depth-color pair of device N: `diffGlobalUs`/`diffDeviceUs` and both frames' numbers and timestamps |
+| `sync_matched_<sensor>.csv` | `analysis_multi_device/` | One row per complete multi-stream trigger group: shared `groupId`, `diffGlobalUs`/`diffDeviceUs` (max-min across devices for this sensor; empty when that time base is invalid), and each device's frame numbers and timestamps |
+| `sync_failed_<sensor>.csv` | `analysis_multi_device/` | One row per frame that could not join a complete same-device group or whose device group did not match across devices. The `stage` column distinguishes `deviceLocal` and `crossDevice` rows |
+| `per_device_dev<N>_<SN>_<streamA>_<streamB>.csv` | `analysis_per_device/` | One row per matched frame pair on the same device, with `diffGlobalUs`/`diffDeviceUs` and both frames' numbers and timestamps |
 | `per_device_drops.csv` | `analysis_per_device/` | One row per detected dropped frame: `sn, sensor, frameNumSource, missingFrameNum` |
 
 CSV column meanings:
 
-`sync_matched_<sensor>.csv`:
+`sync_matched_<sensor>.csv` (all sensor files use the same `groupId` for a common trigger group):
 
 | Column | Description |
 | ------ | ----------- |
 | `groupId` | Sequential index of the matched group |
-| `diffGlobalUs` | Max-min spread of `global_ts_us` across the devices in the group; empty when the global time base is invalid |
-| `diffDeviceUs` | Max-min spread of `device_ts_us` across the devices in the group; empty when the device time base is invalid |
-| `devN_SwNum` | Software frame number of the matched frame on device N |
-| `devN_HwNum` | Hardware frame number of the matched frame on device N; `-1` when the device does not support it |
-| `devN_SystemUs` | Host system timestamp (microseconds) of the matched frame on device N |
-| `devN_GlobalUs` | Global timestamp (microseconds) of the matched frame on device N |
-| `devN_DeviceUs` | Device-side timestamp (microseconds) of the matched frame on device N |
+| `diffGlobalUs` | Max-min spread of `globalUs` across the devices in the group; empty when the global time base is invalid |
+| `diffDeviceUs` | Max-min spread of `deviceUs` across the devices in the group; empty when the device time base is invalid |
+| `devNSwNum` | Software frame number of the matched frame on device N |
+| `devNHwNum` | Hardware frame number of the matched frame on device N; `-1` when the device does not support it |
+| `devNSystemUs` | Host system timestamp (microseconds) of the matched frame on device N |
+| `devNGlobalUs` | Global timestamp (microseconds) of the matched frame on device N |
+| `devNDeviceUs` | Device-side timestamp (microseconds) of the matched frame on device N |
 
 `sync_failed_<sensor>.csv`:
 
 | Column | Description |
 | ------ | ----------- |
+| `stage` | `deviceLocal` when the frame could not join a complete same-device group; `crossDevice` when its device group did not match across devices |
+| `devIndex` | Device index from the capture filename |
 | `sn` | Serial number of the device the unmatched frame belongs to |
 | `rowId` | Row index of the frame in the original capture CSV |
 | `swNum` | Software frame number |
@@ -352,25 +373,25 @@ CSV column meanings:
 | `deviceUs` | Device-side timestamp (microseconds) |
 | `globalUs` | Global timestamp (microseconds) |
 
-`per_device_dev<N>_<SN>.csv`:
+`per_device_dev<N>_<SN>_<streamA>_<streamB>.csv` uses camelCase column prefixes such as `colorLeftSwNum`.
 
 | Column | Description |
 | ------ | ----------- |
-| `groupId` | Sequential index of the depth-color pair |
-| `diffGlobalUs` | `depthGlobalUs - colorGlobalUs` (depth minus color within the device); empty when the global time base is invalid |
-| `diffDeviceUs` | `depthDeviceUs - colorDeviceUs` (depth minus color within the device); empty when the device time base is invalid |
-| `depthSwNum` / `colorSwNum` | Software frame number of the depth / color frame in the pair |
-| `depthHwNum` / `colorHwNum` | Hardware frame number of the depth / color frame in the pair; `-1` when the device does not support it |
-| `depthSystemUs` / `colorSystemUs` | Host system timestamp (microseconds) of the depth / color frame |
-| `depthGlobalUs` / `colorGlobalUs` | Global timestamp (microseconds) of the depth / color frame |
-| `depthDeviceUs` / `colorDeviceUs` | Device-side timestamp (microseconds) of the depth / color frame |
+| `groupId` | Sequential index of the matched stream pair |
+| `diffGlobalUs` | `streamA.globalUs - streamB.globalUs`; empty when the global time base is invalid |
+| `diffDeviceUs` | `streamA.deviceUs - streamB.deviceUs`; empty when the device time base is invalid |
+| `<streamA>SwNum` / `<streamB>SwNum` | Software frame number of each stream in the pair |
+| `<streamA>HwNum` / `<streamB>HwNum` | Hardware frame number of each stream in the pair; `-1` when unsupported |
+| `<streamA>SystemUs` / `<streamB>SystemUs` | Host system timestamp (microseconds) of each stream frame |
+| `<streamA>GlobalUs` / `<streamB>GlobalUs` | Global timestamp (microseconds) of each stream frame |
+| `<streamA>DeviceUs` / `<streamB>DeviceUs` | Device-side timestamp (microseconds) of each stream frame |
 
 `per_device_drops.csv`:
 
 | Column | Description |
 | ------ | ----------- |
 | `sn` | Serial number of the device the dropped frame belongs to |
-| `sensor` | Stream the frame belongs to (`depth` or `color`) |
+| `sensor` | Stream the frame belongs to, such as `depth`, `color`, `colorLeft`, or `ir` |
 | `frameNumSource` | Frame-number source actually used for drop detection (`hw` or `sw`) |
 | `missingFrameNum` | The missing frame number detected in the sequence |
 
@@ -386,29 +407,28 @@ The script prints a summary report to the terminal. Header block:
 | `Time base` | Timestamp source used for matching (`global` / `device`) |
 | `Frame num` | Frame-number source used for drop detection (`hw` / `sw`) |
 
-Per-sensor sections (`========== Sensor: DEPTH / COLOR ==========`):
+Multi-device sync report:
 
 | Field | Description |
 | ----- | ----------- |
-| `devN(<SN>): N frames` | Number of captured frames per device for this sensor |
-| `Duration` | Time span covered by all frames of this sensor, and the approximate average fps |
-| `Completeness` | Percentage of anchors that formed a complete group across all devices: `groups / (groups + unmatched)`. Unmatched frames are present in the capture CSV but failed cross-device matching; they are not dropped frames |
-| `Abnormal (>= N us)` | Percentage (and count) of matched groups whose in-group timestamp range reaches the threshold |
-| `Matched CSV` / `Failed CSV` | Paths of the written CSV files for this sensor |
+| `Device-local stream grouping` | For each common stream, the total captured frames and the number that could not join a complete same-device group |
+| `Cross-device group completeness` | Device groups matched across devices / all complete same-device groups |
+| `Abnormal (>= Nus)` | Per-stream percentage and count of matched groups whose timestamp range reaches the threshold `N` |
+| `Cross-device unmatched frames` | Per-stream frame count in complete same-device groups that did not match across devices |
+| `Failed CSV` | Path to the file containing frames that failed either grouping step |
 
 Per-device sections (intra-device):
 
 | Field | Description |
 | ----- | ----------- |
-| `ts source` | Time base actually used for this device's pairing (`global` or `device`, with the degradation reason) |
 | `frame num` | Frame-number source used for drop detection (`HW` or `SW`) |
-| `frames` | Captured frame count of depth and color |
-| `pairs` | Number of matched depth-color pairs (`unmatched` = frames left without a partner) |
-| `global diff` / `device diff` | Min-max range of the depth-color timestamp difference within the device (`depth - color`); `n/a` when the time base is invalid |
+| `streams` | Captured frame count for each configured stream |
+| `pairing <streamA>/<streamB>` | Number of matched same-device stream pairs, unmatched frames, and the time base used for pairing (`ts=global` or `ts=device`) |
+| `global diff` / `device diff` | Min-max range of `streamA - streamB` for the selected pairing time base |
 | `dropped frames` | Per-stream dropped-frame count and ratio; exact positions are in `per_device_drops.csv` |
 | `Drops CSV` | Path of `per_device_drops.csv`; only printed when dropped frames are detected |
-| `first csv row` | First recorded frame number per stream; a value > 1 means recording started mid-stream; those earlier frames are not counted as drops |
-| `CSV` | Path of the written `per_device_dev<N>_<SN>.csv` |
+| `first csv row` | First recorded frame number per stream; a value > 1 means recording started mid-stream and those earlier frames are not counted as drops |
+| `CSV` | Path of the written `per_device_dev<N>_<SN>_<streamA>_<streamB>.csv` |
 
 ## Notes
 

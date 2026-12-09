@@ -6,6 +6,7 @@
 #include "common/DeviceSeriesInfo.hpp"
 #include "dylib.hpp"
 #include "exception/ObException.hpp"
+#include "libobsensor/h/Error.h"
 #include "libobsensor/h/ObTypes.h"
 #include "logger/Logger.hpp"
 
@@ -36,6 +37,10 @@ template <typename Container> void pushToLibrary(std::shared_ptr<dylib> lib, uin
     using ValueType = typename std::remove_reference<decltype(container)>::type::value_type;
     uint32_t len    = static_cast<uint32_t>(container.size() * sizeof(ValueType));
     func(type, reinterpret_cast<const uint8_t *>(container.data()), len, &error);
+    if(error) {
+        LOG_WARN("Failed to set extension device info for group {}: {}", type, ob_error_get_message(error));
+        ob_delete_error(error);
+    }
 }
 
 inline void setExtensionDeviceInfo(const std::string &libraryName, const std::shared_ptr<dylib> &lib) {

@@ -266,4 +266,99 @@ std::shared_ptr<Frame> PixelValueOffset::process(std::shared_ptr<const Frame> fr
     return outFrame;
 }
 
+PixelValueShift::PixelValueShift() {}
+PixelValueShift::~PixelValueShift() noexcept {}
+
+void PixelValueShift::updateConfig(std::vector<std::string> &params) {
+    if(params.size() != 1) {
+        THROW_INVALID_PARAM_EXCEPTION("PixelValueShift config error: params size not match");
+    }
+    try {
+        const int shift = std::stoi(params[0]);
+        if(shift < 0 || shift > 15) {
+            THROW_INVALID_PARAM_EXCEPTION("PixelValueShift config error: shift must be between 0 and 15");
+        }
+        std::lock_guard<std::mutex> lock(mtx_);
+        shift_ = static_cast<uint8_t>(shift);
+    }
+    catch(const std::exception &e) {
+        THROW_INVALID_PARAM_EXCEPTION("PixelValueShift config error: " + std::string(e.what()));
+    }
+}
+
+void PixelValueShift::setConfigData(void *data, uint32_t size) {
+    utils::unusedVar(data);
+    utils::unusedVar(size);
+}
+
+const std::string &PixelValueShift::getConfigSchema() const {
+    static const std::string schema = "shift, int, 0, 15, 1, 0, right shift each 16-bit pixel value";
+    return schema;
+}
+
+std::shared_ptr<Frame> PixelValueShift::process(std::shared_ptr<const Frame> frame) {
+    if(!frame || !frame->is<VideoFrame>()) {
+        LOG_WARN_INTVL("PixelValueShift: expected a video frame");
+        return nullptr;
+    }
+    switch(frame->getFormat()) {
+    case OB_FORMAT_Y16:
+    case OB_FORMAT_Y10:
+    case OB_FORMAT_Z16:
+    case OB_FORMAT_BYR2:
+    case OB_FORMAT_RW16:
+        break;
+    default:
+        LOG_WARN_INTVL("PixelValueShift: unsupported format: {}", frame->getFormat());
+        return nullptr;
+    }
+
+    auto source = frame->as<VideoFrame>();
+    const size_t width = source->getWidth();
+    const size_t height = source->getHeight();
+    if(width == 0 || height == 0) {
+        return nullptr;
+    }
+
+    const size_t sourceStride = source->getStride();
+    const size_t sourceSize   = frame->getDataSize();
+    if(width > sourceStride / sizeof(uint16_t)) {
+        LOG_WARN_INTVL("PixelValueShift: invalid input frame stride");
+        return nullptr;
+    }
+    const size_t rowBytes = width * sizeof(uint16_t);
+    if(sourceSize < rowBytes || height - 1 > (sourceSize - rowBytes) / sourceStride) {
+        LOG_WARN_INTVL("PixelValueShift: invalid input frame data size");
+        return nullptr;
+    }
+
+    std::lock_guard<std::mutex> lock(mtx_);
+    auto output = FrameFactory::createFrameFromOtherFrame(frame);
+    auto outputVideo = output->as<VideoFrame>();
+    const size_t outputStride = outputVideo->getStride();
+    const size_t outputSize   = output->getDataSize();
+    if(outputStride < rowBytes || outputSize < rowBytes || height - 1 > (outputSize - rowBytes) / outputStride) {
+        LOG_WARN_INTVL("PixelValueShift: invalid output frame stride or data size");
+        return nullptr;
+    }
+    const uint8_t bitSize = source->getPixelAvailableBitSize();
+    outputVideo->setPixelAvailableBitSize(shift_ < bitSize ? bitSize - shift_ : 0);
+
+    const auto *sourceData = frame->getData();
+    auto *outputData = output->getDataMutable();
+    for(size_t y = 0; y < height; ++y) {
+        const auto *sourceRow = sourceData + y * sourceStride;
+        auto *outputRow = outputData + y * outputStride;
+        for(size_t x = 0; x < width; ++x) {
+            const size_t offset = x * 2;
+            const uint16_t value = static_cast<uint16_t>(sourceRow[offset])
+                                 | (static_cast<uint16_t>(sourceRow[offset + 1]) << 8);
+            const uint16_t shifted = static_cast<uint16_t>(value >> shift_);
+            outputRow[offset] = static_cast<uint8_t>(shifted);
+            outputRow[offset + 1] = static_cast<uint8_t>(shifted >> 8);
+        }
+    }
+    return output;
+}
+
 }  // namespace libobsensor

@@ -38,6 +38,8 @@
 #include "gemini305/G305FrameMetadataParserContainer.hpp"
 #include "gemini305/G305FrameInterleaveManager.hpp"
 #include "gemini305/G305PresetManager.hpp"
+#include "Physis257g/P257GFrameMetadataParserContainer.hpp"
+#include "Physis157g/P157GFrameMetadataParserContainer.hpp"
 
 namespace libobsensor {
 
@@ -132,6 +134,38 @@ void PlaybackDevice::init() {
                 return container;
             }
             container = std::make_shared<G305DepthFrameMetadataParserContainer>(this);
+            return container;
+        });
+    }
+    else if(isDeviceInOrbbecSeries(P257GDevPids, vid, pid)) {
+        registerComponent(OB_DEV_COMPONENT_COLOR_FRAME_METADATA_CONTAINER, [this]() {
+            std::shared_ptr<FrameMetadataParserContainer> container;
+            container = std::make_shared<P257GColorFrameMetadataParserContainer>(this);
+            return container;
+        });
+
+        registerComponent(OB_DEV_COMPONENT_LEFT_COLOR_FRAME_METADATA_CONTAINER, [this]() {
+            std::shared_ptr<FrameMetadataParserContainer> container;
+            container = std::make_shared<P257GColorFrameMetadataParserContainer>(this);
+            return container;
+        });
+
+        registerComponent(OB_DEV_COMPONENT_RIGHT_COLOR_FRAME_METADATA_CONTAINER, [this]() {
+            std::shared_ptr<FrameMetadataParserContainer> container;
+            container = std::make_shared<P257GColorFrameMetadataParserContainer>(this);
+            return container;
+        });
+
+        registerComponent(OB_DEV_COMPONENT_DEPTH_FRAME_METADATA_CONTAINER, [this]() {
+            std::shared_ptr<FrameMetadataParserContainer> container;
+            container = std::make_shared<P257GDepthFrameMetadataParserContainer>(this);
+            return container;
+        });
+    }
+    else if(isDeviceInOrbbecSeries(P157GDevPids, vid, pid)) {
+        registerComponent(OB_DEV_COMPONENT_COLOR_FRAME_METADATA_CONTAINER, [this]() {
+            std::shared_ptr<FrameMetadataParserContainer> container;
+            container = std::make_shared<P157GFrameMetadataParserContainer>(this);
             return container;
         });
     }
@@ -393,8 +427,17 @@ void PlaybackDevice::initSensorList() {
 
                 auto propServer = getPropertyServer();
 
-                auto hwD2D = propServer->getPropertyValueT<bool>(OB_PROP_DISPARITY_TO_DEPTH_BOOL);
-                std::dynamic_pointer_cast<DisparityBasedSensor>(sensor)->markOutputDisparityFrame(!hwD2D);
+                bool disparityToDepthEnabled = true;
+                if(isDeviceInOrbbecSeries(P257GDevPids, vid, pid)) {
+                    OBPropertyValue value{};
+                    if(port_->getRecordedPropertyValue(OB_PROP_SDK_DISPARITY_TO_DEPTH_BOOL, &value)) {
+                        disparityToDepthEnabled = value.intValue != 0;
+                    }
+                }
+                else {
+                    disparityToDepthEnabled = propServer->getPropertyValueT<bool>(OB_PROP_DISPARITY_TO_DEPTH_BOOL);
+                }
+                std::dynamic_pointer_cast<DisparityBasedSensor>(sensor)->markOutputDisparityFrame(!disparityToDepthEnabled);
 
                 // init depth unit property
                 if(isDeviceInContainer(G330DevPids, vid, pid) || isDeviceInOrbbecSeries(G305DevPids, vid, pid)) {
@@ -634,7 +677,7 @@ void PlaybackDevice::initSensorList() {
         return sensor;
     });
 
-    if(isDeviceInContainer(G435LeDevPids, vid, pid)) {
+    if(isDeviceInContainer(G435LeDevPids, vid, pid) || isDeviceInOrbbecSeries(P257GDevPids, vid, pid)) {
         registerComponent(OB_DEV_COMPONENT_CONFIDENCE_SENSOR, [this]() {
             auto sensor = std::make_shared<VideoSensor>(this, OB_SENSOR_CONFIDENCE, port_);
             sensor->setStreamProfileList(port_->getStreamProfileList(OB_SENSOR_CONFIDENCE));

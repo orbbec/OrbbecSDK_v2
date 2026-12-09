@@ -51,6 +51,10 @@ bool isGemini305gDevice(int vid, int pid, const char *connectionType) {
     return ob_smpl_is_gemini305g_device(vid, pid, connectionType);
 }
 
+bool isPhysis257gDevice(int vid, int pid) {
+    return ob_smpl_is_physis257g_device(vid, pid);
+}
+
 bool isAstraMiniDevice(int vid, int pid) {
     return ob_smpl_is_astra_mini_device(vid, pid);
 }

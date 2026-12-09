@@ -178,11 +178,13 @@ Platform DetectPlatform() {
 
 //--------------------------------------------------------------------------------------------
 // GMSL MIPI & firmware I2C protocol end
-static const uint8_t INTERFACE_DEPTH    = 0;
-static const uint8_t INTERFACE_COLOR    = 4;
-static const uint8_t INTERFACE_IR       = 2;
-static const uint8_t INTERFACE_IR_LEFT  = 2;
-static const uint8_t INTERFACE_IR_RIGHT = 3;
+static const uint8_t INTERFACE_DEPTH       = 0;
+static const uint8_t INTERFACE_COLOR       = 4;
+static const uint8_t INTERFACE_IR          = 2;
+static const uint8_t INTERFACE_IR_LEFT     = 2;
+static const uint8_t INTERFACE_IR_RIGHT    = 3;
+static const uint8_t INTERFACE_COLOR_LEFT  = 5;
+static const uint8_t INTERFACE_COLOR_RIGHT = 6;
 
 //--------------------------------------------------------------------------------------------
 v4l2_capability getV4l2DeviceCapabilitiesGmsl(const std::string &dev_name) {
@@ -363,7 +365,7 @@ bool ObV4lGmslDevicePort::isContainedMetadataDevice(std::shared_ptr<const USBSou
 }
 
 void foreachProfileGmsl(std::vector<std::shared_ptr<V4lDeviceHandleGmsl>>                                              deviceHandles,
-                        std::function<bool(std::shared_ptr<V4lDeviceHandleGmsl>, std::shared_ptr<VideoStreamProfile>)> func) {
+                        std::function<bool(std::shared_ptr<V4lDeviceHandleGmsl>, std::shared_ptr<VideoStreamProfile>)> func, bool mapY10ToByr2Profile = false) {
     bool quit        = false;
     auto mStreamType = OB_STREAM_VIDEO;
     for(auto &devHandle: deviceHandles) {
@@ -425,6 +427,10 @@ void foreachProfileGmsl(std::vector<std::shared_ptr<V4lDeviceHandleGmsl>>       
                                 auto width  = frame_size.discrete.width;
                                 auto height = frame_size.discrete.height;
                                 auto fps    = static_cast<float>(frame_interval.discrete.denominator) / static_cast<float>(frame_interval.discrete.numerator);
+                                if(mapY10ToByr2Profile && format == OB_FORMAT_Y10) {
+                                    // Use BYR2 internally to allocate two bytes per Y10 sample.
+                                    format = OB_FORMAT_BYR2;
+                                }
                                 // LOG_DEBUG("-devHandle->fd:{0}, -format:{1}, width:{2}, heigh:{3}, fps:{4}, mStreamType:{5}, fdPnum:{6}", devHandle->fd,
                                 // format, width, height, fps, mStreamType, fdPnum );
                                 // auto profile = std::make_shared<VideoStreamProfile>(OB_STREAM_VIDEO, format, width, height, fps);
@@ -535,6 +541,8 @@ ObV4lGmslDevicePort::ObV4lGmslDevicePort(std::shared_ptr<const USBSourcePortInfo
     }
 
     isDaBaiADevice_ = isDeviceInContainer(DaBaiADevPids, portInfo_->vid, portInfo_->pid);
+    isPx57GDevice_ =
+        isDeviceInOrbbecSeries(P257GDevPids, portInfo_->vid, portInfo_->pid) || isDeviceInOrbbecSeries(P157GDevPids, portInfo_->vid, portInfo_->pid);
 
     LOG_DEBUG("V4L device port created for {} with {} v4l2 device", portInfo_->infUrl, deviceHandles_.size());
 }
@@ -646,6 +654,7 @@ void ObV4lGmslDevicePort::captureLoop(std::shared_ptr<V4lDeviceHandleGmsl> devHa
     const uint8_t                                         metadataPadding[sizeof(StandardUvcFramePayloadHeader)] = {};
 
     devHandle->loopFrameIndex.store(1);  // frame number start from 1
+    devHandle->v4l2TsCalibrator = v4l2ts::V4l2TimestampCalibrator{};
     try {
         int max_fd = std::max({ devHandle->fd, devHandle->metadataFd, devHandle->stopPipeFd[0], devHandle->stopPipeFd[1] });
 
@@ -766,17 +775,26 @@ void ObV4lGmslDevicePort::captureLoop(std::shared_ptr<V4lDeviceHandleGmsl> devHa
                     continue;
                 }
 
+                const auto hostAtDq = isPx57GDevice_ ? v4l2ts::readHostTimeUs() : v4l2ts::HostTimeUs{};
+
                 if((buf.bytesused) && (!(buf.flags & V4L2_BUF_FLAG_ERROR))) {
                     TRY_EXECUTE({
                         auto rawframe   = FrameFactory::createFrameFromStreamProfile(devHandle->profile);
                         auto videoFrame = rawframe->as<VideoFrame>();
-                        // if((DetectPlatform() == Platform::Xavier) || (DetectPlatform() == Platform::Orin))
-                        if(1 > 0)  // Modify the default setting to apply special resolution processing to all NVIDIA platforms
-                        {
-                            handleSpecialResolution(devHandle, devHandle->buffers[buf.index].ptr, buf.bytesused, videoFrame);
+                        if(isPx57GDevice_ && devHandle->profile->getFormat() == OB_FORMAT_BYR2) {
+                            const size_t dataSize = static_cast<size_t>(videoFrame->getWidth()) * videoFrame->getHeight() * sizeof(uint16_t);
+                            // Remove V4L2 row padding; the sensor filter
+                            // later shifts the samples and publishes the frame with an RW10 profile.
+                            videoFrame->setDataSize(dataSize);
+                            videoFrame->setStride(videoFrame->getWidth() * sizeof(uint16_t));
+                            if(!devHandle->unpackedY10State.copyRowsWithoutPadding(videoFrame->getDataMutable(), dataSize,
+                                                                                  devHandle->buffers[buf.index].ptr, buf.bytesused,
+                                                                                  videoFrame->getWidth(), videoFrame->getHeight())) {
+                                THROW_IO_EXCEPTION("Invalid Px57G unpacked Y10 payload or stride");
+                            }
                         }
                         else {
-                            videoFrame->updateData(devHandle->buffers[buf.index].ptr, buf.bytesused);
+                            handleSpecialResolution(devHandle, devHandle->buffers[buf.index].ptr, buf.bytesused, videoFrame);
                         }
 
                         if(devHandle->metadataFd >= 0) {
@@ -805,9 +823,19 @@ void ObV4lGmslDevicePort::captureLoop(std::shared_ptr<V4lDeviceHandleGmsl> devHa
                             }
                         }
 
-                        const auto timestamp = utils::getHostTimestampUs();
-                        videoFrame->setSystemTimeStampUsec(timestamp.systemTimeUs);
-                        videoFrame->setSteadyTimeStampUsec(timestamp.steadyTimeUs);
+                        if(isPx57GDevice_) {
+                            const auto deviceTimestamp =
+                                v4l2ts::v4l2BufTimestampToRealtimeUs(buf.timestamp, buf.flags, hostAtDq, devHandle->v4l2TsCalibrator);
+                            videoFrame->setTimeStampUsec(deviceTimestamp);
+                            videoFrame->setDeviceTimestampFromHost(false);
+                            videoFrame->setSystemTimeStampUsec(static_cast<uint64_t>(hostAtDq.realtimeUs));
+                            videoFrame->setSteadyTimeStampUsec(static_cast<uint64_t>(hostAtDq.monotonicRawUs));
+                        }
+                        else {
+                            const auto timestamp = utils::getHostTimestampUs();
+                            videoFrame->setSystemTimeStampUsec(timestamp.systemTimeUs);
+                            videoFrame->setSteadyTimeStampUsec(timestamp.steadyTimeUs);
+                        }
                         // videoFrame->setNumber(buf.sequence);
                         // for debug use. it is not necessary
                         // auto metaFrameCount=*(uint32_t *)(uvc_payload_header);
@@ -922,11 +950,14 @@ void ObV4lGmslDevicePort::handleSpecialResolution(std::shared_ptr<V4lDeviceHandl
 
 StreamProfileList ObV4lGmslDevicePort::getStreamProfileList() {
     StreamProfileList profileList;
-    foreachProfileGmsl(deviceHandles_, [&profileList](std::shared_ptr<V4lDeviceHandleGmsl> devHandle, std::shared_ptr<VideoStreamProfile> profile) {
-        utils::unusedVar(devHandle);
-        profileList.push_back(profile);
-        return false;  // false means continue
-    });
+    foreachProfileGmsl(
+        deviceHandles_,
+        [&profileList](std::shared_ptr<V4lDeviceHandleGmsl> devHandle, std::shared_ptr<VideoStreamProfile> profile) {
+            utils::unusedVar(devHandle);
+            profileList.push_back(profile);
+            return false;  // false means continue
+        },
+        isPx57GDevice_);
     return profileList;
 }
 
@@ -957,14 +988,18 @@ void ObV4lGmslDevicePort::startStream(std::shared_ptr<const StreamProfile> profi
     std::lock_guard<std::recursive_mutex> lock(streamMutex_);
     std::shared_ptr<V4lDeviceHandleGmsl>  devHandle    = nullptr;
     auto                                  videoProfile = profile->as<VideoStreamProfile>();
-    foreachProfileGmsl(deviceHandles_, [&](std::shared_ptr<V4lDeviceHandleGmsl> handle, std::shared_ptr<VideoStreamProfile> prof) {
-        if(prof->getWidth() == videoProfile->getWidth() && prof->getHeight() == videoProfile->getHeight() && prof->getFps() == videoProfile->getFps()
-           && prof->getFormat() == videoProfile->getFormat()) {
-            devHandle = handle;
-            return true;
-        }
-        return false;
-    });
+    foreachProfileGmsl(
+        deviceHandles_,
+        [&](std::shared_ptr<V4lDeviceHandleGmsl> handle, std::shared_ptr<VideoStreamProfile> prof) {
+            if(prof->getWidth() == videoProfile->getWidth() && prof->getHeight() == videoProfile->getHeight() && prof->getFps() == videoProfile->getFps()
+               && prof->getFormat() == videoProfile->getFormat()) {
+                devHandle = handle;
+                return true;
+            }
+            return false;
+        },
+        isPx57GDevice_);
+
     if(!devHandle) {
         THROW_PAL_EXCEPTION("No v4l device found for profile: width=" + std::to_string(videoProfile->getWidth())
                                 + ", height=" + std::to_string(videoProfile->getHeight()) + ", fps=" + std::to_string(videoProfile->getFps())
@@ -1060,8 +1095,10 @@ void ObV4lGmslDevicePort::startStream(std::shared_ptr<const StreamProfile> profi
     fmt.fmt.pix.width  = videoProfile->getWidth();
     fmt.fmt.pix.height = videoProfile->getHeight();
     // fmt.fmt.pix.field       = V4L2_FIELD_NONE;
-    fmt.fmt.pix.field       = V4L2_FIELD_INTERLACED;
-    fmt.fmt.pix.pixelformat = phaseProfileFormatToFourccGmsl(videoProfile);
+    fmt.fmt.pix.field = V4L2_FIELD_INTERLACED;
+    constexpr uint32_t unpackedY10Fourcc    = v4l2_fourcc('Y', '1', '0', ' ');
+    const bool         isUnpackedY10Profile = isPx57GDevice_ && (videoProfile->getFormat() == OB_FORMAT_BYR2 || videoProfile->getFormat() == OB_FORMAT_Y10);
+    fmt.fmt.pix.pixelformat                 = isUnpackedY10Profile ? unpackedY10Fourcc : phaseProfileFormatToFourccGmsl(videoProfile);
 
     if(xioctlGmsl(devHandle->fd, VIDIOC_S_FMT, &fmt) < 0) {
         auto err = errno;
@@ -1073,6 +1110,21 @@ void ObV4lGmslDevicePort::startStream(std::shared_ptr<const StreamProfile> profi
         stopStream(devHandle);
         THROW_IO_EXCEPTION("Failed to get format!" + devHandle->info->name + ", " + strerror(err));
     }
+
+    if(isUnpackedY10Profile && fmt.fmt.pix.pixelformat != unpackedY10Fourcc) {
+        LOG_ERROR("Px57G Y10 stream format negotiation failed: requested V4L2 'Y10 ', got {}", fourccToStringGmsl(fmt.fmt.pix.pixelformat));
+        stopStream(devHandle);
+        THROW_IO_EXCEPTION("Px57G stream did not negotiate V4L2 Y10 format");
+    }
+    devHandle->unpackedY10State.resetSourceLayout();
+    if(isUnpackedY10Profile) {
+        if(!devHandle->unpackedY10State.configureSourceLayout(videoProfile->getWidth(), videoProfile->getHeight(), fmt.fmt.pix.bytesperline,
+                                                              fmt.fmt.pix.sizeimage)) {
+            stopStream(devHandle);
+            THROW_IO_EXCEPTION("Px57G raw V4L2 Y10 payload is not an unpacked 16-bit container");
+        }
+    }
+
     LOG_DEBUG("Video node was successfully configured to {0} format, fd {1}, name: {2}", fourccToStringGmsl(fmt.fmt.pix.pixelformat), devHandle->fd,
               devHandle->info->name);
 
@@ -2078,6 +2130,12 @@ const std::vector<UsbInterfaceInfo> ObV4lGmslDevicePort::queryDevicesInfo() {
         else if(devInfo.video_type == ORB_MUX_PAD_RGB) {
             info.infIndex = INTERFACE_COLOR;
         }
+        else if(devInfo.video_type == ORB_MUX_PAD_RGB_L) {
+            info.infIndex = INTERFACE_COLOR_LEFT;
+        }
+        else if(devInfo.video_type == ORB_MUX_PAD_RGB_R) {
+            info.infIndex = INTERFACE_COLOR_RIGHT;
+        }
         else if(devInfo.video_type == ORB_MUX_PAD_IR_L) {
             info.infIndex = INTERFACE_IR_LEFT;
         }
@@ -2091,7 +2149,9 @@ const std::vector<UsbInterfaceInfo> ObV4lGmslDevicePort::queryDevicesInfo() {
         devInfoList.push_back(info);
         LOG_DEBUG("Gmsl video port found! devName:{}, infName:{}", devName, info.infName);
 
-        if(info.infIndex == INTERFACE_DEPTH) {
+        const bool isP257G           = isDeviceInOrbbecSeries(P257GDevPids, info.vid, info.pid);
+        const auto imuInterfaceIndex = isP257G ? INTERFACE_COLOR_LEFT : INTERFACE_DEPTH;
+        if(info.infIndex == imuInterfaceIndex) {
             UsbInterfaceInfo imuInfo = info;
             imuInfo.cls              = OB_USB_CLASS_HID;  // borrowed from usb
             imuInfo.infName          = "/dev/v4l-subdev" + std::to_string(devInfo.sub_num);

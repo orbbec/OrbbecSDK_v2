@@ -13,6 +13,10 @@
 #include "UvcDevicePort.hpp"
 #include "usb/enumerator/IUsbEnumerator.hpp"
 #include "frame/Frame.hpp"
+#include "stream/StreamProfile.hpp"
+#include "ObV4lGmslTimestamp.hpp"
+#include "ObV4lGmslUnpackedY10.hpp"
+
 
 #include <linux/uvcvideo.h>
 #include <linux/videodev2.h>
@@ -109,6 +113,7 @@ struct V4lDeviceHandleGmsl {
 
     MutableFrameCallback                      frameCallback;
     std::shared_ptr<const VideoStreamProfile> profile = nullptr;
+    GmslUnpackedY10State                      unpackedY10State;
 
     int                          stopPipeFd[2]         = { -1, -1 };  // pipe to signal the capture thread to stop
     std::shared_ptr<std::thread> captureThread         = nullptr;
@@ -118,6 +123,10 @@ struct V4lDeviceHandleGmsl {
     std::mutex                   streamMutex;  // mutex for start capture
     utils::SteadyCondVar         streamCv;     // cv for start capture
     std::atomic<std::uint64_t>   loopFrameIndex = { 0 };
+
+    // Per-device V4L2 buffer timestamp -> CLOCK_REALTIME calibration state.
+    // Owned by this handle and only touched by its capture thread.
+    v4l2ts::V4l2TimestampCalibrator v4l2TsCalibrator;
 };
 
 class ObV4lGmslDevicePort : public UvcDevicePort {
@@ -169,6 +178,7 @@ private:
     std::vector<std::shared_ptr<V4lDeviceHandleGmsl>> deviceHandles_;
     std::recursive_mutex                              streamMutex_;
     bool                                              isDaBaiADevice_ = false;
+    bool                                              isPx57GDevice_ = false;
 };
 
 }  // namespace libobsensor

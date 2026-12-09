@@ -14,6 +14,8 @@
 #include "femtomega/FemtoMegaDeviceInfo.hpp"
 #include "openni/OpenNIDeviceInfo.hpp"
 #include "bootloader/BootDeviceInfo.hpp"
+#include "Physis257g/P257GDeviceInfo.hpp"
+#include "Physis157g/P157GDeviceInfo.hpp"
 
 namespace libobsensor {
 UsbDeviceEnumerator::UsbDeviceEnumerator(DeviceChangedCallback callback) : platform_(Platform::getInstance()) {
@@ -189,6 +191,12 @@ DeviceEnumInfoList UsbDeviceEnumerator::usbDeviceInfoMatch(const SourcePortInfoL
 
     auto femtoBoltDevs = FemtoBoltDeviceInfo::pickDevices(portInfoList);
     std::copy(femtoBoltDevs.begin(), femtoBoltDevs.end(), std::back_inserter(deviceInfoList));
+
+    auto p257gDevs = P257GDeviceInfo::pickDevices(portInfoList);
+    std::copy(p257gDevs.begin(), p257gDevs.end(), std::back_inserter(deviceInfoList));
+
+    auto p157gDevs = P157GDeviceInfo::pickDevices(portInfoList);
+    std::copy(p157gDevs.begin(), p157gDevs.end(), std::back_inserter(deviceInfoList));
 
     auto femtoMegaDevs = FemtoMegaDeviceInfo::pickDevices(portInfoList);
     std::copy(femtoMegaDevs.begin(), femtoMegaDevs.end(), std::back_inserter(deviceInfoList));

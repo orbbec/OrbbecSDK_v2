@@ -158,6 +158,14 @@ const std::vector<uint16_t> G305DevPids = {
     0x0845   // Gemini 309g
 };
 
+const std::vector<uint16_t> P257GDevPids = {
+    0x1501,  // Physis 257g
+};
+
+const std::vector<uint16_t> P157GDevPids = {
+    0x1502,  // Physis 157g
+};
+
 #define LIDAR_PID_ME450_OLD 0x5555
 #define LIDAR_PID_ME450 0x1302
 #define LIDAR_PID_MS600 0x1300

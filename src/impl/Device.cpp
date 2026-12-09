@@ -20,6 +20,7 @@
 #endif
 #include "IAlgParamManager.hpp"
 #include "IFrameTimestamp.hpp"
+#include "device/IStereoModelManager.hpp"
 
 #ifdef __cplusplus
 extern "C" {
@@ -908,6 +909,50 @@ void ob_delete_camera_param_list(ob_camera_param_list *list, ob_error **error) B
     delete list;
 }
 HANDLE_EXCEPTIONS_NO_RETURN(list)
+
+void ob_device_set_stereo_model(ob_device *device, OBStereoModelType model_type, ob_error **error) BEGIN_API_CALL {
+    VALIDATE_NOT_NULL(device);
+    auto stereoModelManager = device->device->getComponentT<libobsensor::IStereoModelManager>(
+        libobsensor::OB_DEV_COMPONENT_STEREO_ALGORITHM_MANAGER, false);
+    if(!stereoModelManager) {
+        THROW_UNSUPPORTED_OPERATION_EXCEPTION("Stereo model selection is only supported on P257G");
+    }
+    stereoModelManager->setStereoModel(model_type);
+}
+HANDLE_EXCEPTIONS_NO_RETURN(device, model_type)
+
+OBStereoModelType ob_device_get_stereo_model_type(const ob_device *device, ob_error **error) BEGIN_API_CALL {
+    VALIDATE_NOT_NULL(device);
+    auto stereoModelManager = device->device->getComponentT<libobsensor::IStereoModelManager>(
+        libobsensor::OB_DEV_COMPONENT_STEREO_ALGORITHM_MANAGER, false);
+    if(!stereoModelManager) {
+        THROW_UNSUPPORTED_OPERATION_EXCEPTION("Stereo model selection is only supported on P257G");
+    }
+    return stereoModelManager->getStereoModelType();
+}
+HANDLE_EXCEPTIONS_AND_RETURN(OB_STEREO_MODEL_MEDIUM, device)
+
+void ob_device_set_stereo_rectify_mode(ob_device *device, OBStereoRectifyMode rectify_mode, ob_error **error) BEGIN_API_CALL {
+    VALIDATE_NOT_NULL(device);
+    auto stereoModelManager = device->device->getComponentT<libobsensor::IStereoModelManager>(
+        libobsensor::OB_DEV_COMPONENT_STEREO_ALGORITHM_MANAGER, false);
+    if(!stereoModelManager) {
+        THROW_UNSUPPORTED_OPERATION_EXCEPTION("Stereo rectify mode is only supported on P257G");
+    }
+    stereoModelManager->setStereoRectifyMode(rectify_mode);
+}
+HANDLE_EXCEPTIONS_NO_RETURN(device, rectify_mode)
+
+OBStereoRectifyMode ob_device_get_stereo_rectify_mode(const ob_device *device, ob_error **error) BEGIN_API_CALL {
+    VALIDATE_NOT_NULL(device);
+    auto stereoModelManager = device->device->getComponentT<libobsensor::IStereoModelManager>(
+        libobsensor::OB_DEV_COMPONENT_STEREO_ALGORITHM_MANAGER, false);
+    if(!stereoModelManager) {
+        THROW_UNSUPPORTED_OPERATION_EXCEPTION("Stereo rectify mode is only supported on P257G");
+    }
+    return stereoModelManager->getStereoRectifyMode();
+}
+HANDLE_EXCEPTIONS_AND_RETURN(OB_STEREO_RECTIFY_MODE_CROP, device)
 
 #ifdef __cplusplus
 }

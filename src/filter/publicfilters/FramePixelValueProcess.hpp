@@ -62,5 +62,23 @@ protected:
     int8_t     offset_ = 0;
 };
 
+class PixelValueShift : public IFilterBase {
+public:
+    PixelValueShift();
+    ~PixelValueShift() noexcept override;
+
+    void               updateConfig(std::vector<std::string> &params) override;
+    void               setConfigData(void *data, uint32_t size) override;
+    const std::string &getConfigSchema() const override;
+    void               reset() override {}
+
+private:
+    std::shared_ptr<Frame> process(std::shared_ptr<const Frame> frame) override;
+
+protected:
+    std::mutex mtx_;
+    uint8_t    shift_ = 0;
+};
+
 }  // namespace libobsensor
 

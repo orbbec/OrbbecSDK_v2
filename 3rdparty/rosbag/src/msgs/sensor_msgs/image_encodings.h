@@ -71,6 +71,7 @@ const std::string YV12       = "yv12";
 const std::string BA81       = "ba81";
 const std::string BYR2       = "byr2";
 const std::string RW16       = "bw16";
+const std::string RW10       = "raw10";
 
 // OpenCV CvMat types
 const std::string TYPE_8UC1  = "8UC1";

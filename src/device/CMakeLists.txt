@@ -31,6 +31,8 @@ add_subdirectory(femtomega) # FemtoMega
 add_subdirectory(openni) # OpenNI device
 add_subdirectory(bootloader) # Bootloader device
 add_subdirectory(lidar) # LiDAR series
+add_subdirectory(Physis257g) # Physis 257G series
+add_subdirectory(Physis157g) # Physis 157G series
 
 # dependecies:
 add_subdirectory(${OB_3RDPARTY_DIR}/jsoncpp jsoncpp)

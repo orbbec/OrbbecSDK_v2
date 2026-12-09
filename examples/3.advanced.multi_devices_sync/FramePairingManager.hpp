@@ -8,6 +8,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 struct DeviceTimestamp {
@@ -23,18 +24,11 @@ public:
     FramePairingManager();
     ~FramePairingManager();
 
-    void init(const std::vector<std::string> &deviceSNs, const std::string &outputDir = ".");
+    void init(const std::vector<std::string> &deviceSNs, const std::vector<std::vector<std::string>> &deviceStreamNames, const std::string &outputDir = ".");
+    void pushFrame(int deviceIndex, const std::string &streamName, int64_t hwFrameNum, int64_t swFrameNum, int64_t systemTs, int64_t deviceTs, int64_t globalTs);
 
-    void pushColorFrame(int deviceIndex, int64_t hwFrameNum, int64_t swFrameNum, int64_t systemTs, int64_t deviceTs, int64_t globalTs);
-    void pushDepthFrame(int deviceIndex, int64_t hwFrameNum, int64_t swFrameNum, int64_t systemTs, int64_t deviceTs, int64_t globalTs);
-
-    void     setRecording(bool v);
-    void     resetCounters();
-    uint64_t getColorCapturedCount(size_t deviceIndex) const;
-    uint64_t getDepthCapturedCount(size_t deviceIndex) const;
-    uint64_t getColorRowsWritten(size_t deviceIndex) const;
-    uint64_t getDepthRowsWritten(size_t deviceIndex) const;
-
+    void setRecording(bool v);
+    void resetCounters();
     void startBackgroundFlush();
     void stopBackgroundFlush();
 
@@ -51,9 +45,7 @@ private:
         std::vector<char>           fileBuf;
     };
 
-    size_t sinkIndex(size_t deviceIndex, bool isColor) const {
-        return deviceIndex * 2 + (isColor ? 1 : 0);
-    }
+    std::string makeSinkKey(size_t deviceIndex, const std::string &streamName) const;
 
     void openSinkCsv(SensorSink &sink, const std::string &path);
     void writeCsvHeader(std::ostream &csv);
@@ -61,9 +53,9 @@ private:
     void flushSink(SensorSink &sink);
     void flushThreadFunc();
 
-    size_t                                   deviceCount_ = 0;
-    std::vector<std::string>                 deviceSNs_;
-    std::vector<std::shared_ptr<SensorSink>> sinks_;  // deviceCount_ * 2
+    size_t                                                       deviceCount_ = 0;
+    std::vector<std::string>                                     deviceSNs_;
+    std::unordered_map<std::string, std::shared_ptr<SensorSink>> sinks_;
 
     std::atomic<bool> recording_{ false };
     std::atomic<bool> destroy_{ false };

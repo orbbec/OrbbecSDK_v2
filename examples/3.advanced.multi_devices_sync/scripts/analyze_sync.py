@@ -1,6 +1,5 @@
 import argparse
 import csv
-import glob
 import os
 import re
 import statistics
@@ -12,7 +11,7 @@ DEFAULT_TSP_RANGE_THRESHOLD = 5000.0  # us; in-group range >= this -> abnormal
 DEFAULT_TIMESTAMP_SOURCE = "auto"     # global | device | auto
 DEFAULT_FRAME_NUM_SOURCE = "auto"     # hw | sw | auto (drop detection)
 
-CSV_NAME_RE = re.compile(r"^sync_(depth|color)_dev(\d+)_(.+)\.csv$", re.IGNORECASE)
+CSV_NAME_RE = re.compile(r"^sync_(.+)_dev(\d+)_(.+)\.csv$", re.IGNORECASE)
 
 
 # --------------------------------------------------------------------------- #
@@ -127,6 +126,24 @@ def fmt_pct(part, total, min_digits=1):
 # --------------------------------------------------------------------------- #
 # Pass 1: streaming scan (metadata + statistics, no frame storage)
 # --------------------------------------------------------------------------- #
+CAPTURE_COLUMN_ALIASES = {
+    "rowId": "row_id",
+    "swNum": "sw_frame_num",
+    "hwNum": "hw_frame_num",
+    "systemUs": "system_ts_us",
+    "deviceUs": "device_ts_us",
+    "globalUs": "global_ts_us",
+}
+
+
+def _capture_column_index(header):
+    col_index = {name: i for i, name in enumerate(header)}
+    for name, legacy_name in CAPTURE_COLUMN_ALIASES.items():
+        if legacy_name in col_index:
+            col_index.setdefault(name, col_index[legacy_name])
+    return col_index
+
+
 def _row_field(row, col_index, name):
     i = col_index.get(name)
     if i is None or i >= len(row):
@@ -158,21 +175,19 @@ def scan_stream(path, index, sn, sensor):
         header = next(reader, None)
         if header is None:
             return st
-        col_index = {}
-        for i, name in enumerate(header):
-            col_index[name] = i
+        col_index = _capture_column_index(header)
 
         for row in reader:
             if not row:
                 continue
-            if _row_field(row, col_index, "global_ts_us") in (None, "") and \
-               _row_field(row, col_index, "device_ts_us") in (None, ""):
+            if _row_field(row, col_index, "globalUs") in (None, "") and \
+               _row_field(row, col_index, "deviceUs") in (None, ""):
                 continue
-            sw = _int_field(row, col_index, "sw_frame_num", -1)
-            hw = _int_field(row, col_index, "hw_frame_num", -1)
-            system_ts = _int_field(row, col_index, "system_ts_us", 0)
-            device_ts = _int_field(row, col_index, "device_ts_us", 0)
-            global_ts = _int_field(row, col_index, "global_ts_us", 0)
+            sw = _int_field(row, col_index, "swNum", -1)
+            hw = _int_field(row, col_index, "hwNum", -1)
+            system_ts = _int_field(row, col_index, "systemUs", 0)
+            device_ts = _int_field(row, col_index, "deviceUs", 0)
+            global_ts = _int_field(row, col_index, "globalUs", 0)
 
             frame_count += 1
             if global_min is None or global_ts < global_min:
@@ -215,37 +230,41 @@ def scan_stream(path, index, sn, sensor):
 
 def discover_csv(data_dir):
     """Match sync CSV filenames and run the Pass-1 scan on each file.
-    Returns ({sensor: {index: StreamStats}}, found_count, conflicts); conflicts
-    lists devN collisions (same index, different SN) that make the inputs
-    ambiguous and must be resolved before analysis."""
-    result = {"depth": {}, "color": {}}
+    Returns ({sensor: {index: StreamStats}}, found_count, conflicts)."""
+    result = {}
     found = 0
     conflicts = []
-    for name in os.listdir(data_dir):
+    device_serials = {}
+    stream_files = set()
+    for name in sorted(os.listdir(data_dir)):
         m = CSV_NAME_RE.match(name)
         if not m:
             continue
         sensor = m.group(1).lower()
         index = int(m.group(2))
         sn = m.group(3)
-        prev = result[sensor].get(index)
-        if prev is not None and prev.sn != sn:
-            conflicts.append("dev%d %s: SN %s (%s) and SN %s (%s)" %
-                             (index, sensor, prev.sn, os.path.basename(prev.path), sn, name))
+        previous_sn = device_serials.get(index)
+        if previous_sn is not None and previous_sn.casefold() != sn.casefold():
+            conflicts.append("dev%d: SN %s and SN %s (%s)" % (index, previous_sn, sn, name))
             continue
+        device_serials[index] = sn
+
+        stream_key = (index, sensor)
+        if stream_key in stream_files:
+            conflicts.append("dev%d %s: duplicate stream file %s" % (index, sensor, name))
+            continue
+        stream_files.add(stream_key)
+
         path = os.path.join(data_dir, name)
         try:
             st = scan_stream(path, index, sn, sensor)
         except (OSError, ValueError, KeyError) as e:
             print("WARN: failed to read %s: %s" % (name, e))
             continue
+        if sensor not in result:
+            result[sensor] = {}
         result[sensor][index] = st
         found += 1
-    for idx in sorted(set(result["depth"]) & set(result["color"])):
-        d_sn = result["depth"][idx].sn
-        c_sn = result["color"][idx].sn
-        if d_sn != c_sn:
-            conflicts.append("dev%d: depth SN %s but color SN %s" % (idx, d_sn, c_sn))
     return result, found, conflicts
 
 
@@ -306,8 +325,7 @@ class FrameReader:
         self._reader = csv.reader(self._file)
         header = next(self._reader, None)
         if header is not None:
-            for i, name in enumerate(header):
-                self._col_index[name] = i
+            self._col_index = _capture_column_index(header)
         return self
 
     def close(self):
@@ -319,16 +337,16 @@ class FrameReader:
         for row in self._reader:
             if not row:
                 continue
-            if _row_field(row, self._col_index, "global_ts_us") in (None, "") and \
-               _row_field(row, self._col_index, "device_ts_us") in (None, ""):
+            if _row_field(row, self._col_index, "globalUs") in (None, "") and \
+               _row_field(row, self._col_index, "deviceUs") in (None, ""):
                 continue
             return FrameRecord(
-                _int_field(row, self._col_index, "row_id", 0),
-                _int_field(row, self._col_index, "sw_frame_num", -1),
-                _int_field(row, self._col_index, "hw_frame_num", -1),
-                _int_field(row, self._col_index, "system_ts_us", 0),
-                _int_field(row, self._col_index, "device_ts_us", 0),
-                _int_field(row, self._col_index, "global_ts_us", 0))
+                _int_field(row, self._col_index, "rowId", 0),
+                _int_field(row, self._col_index, "swNum", -1),
+                _int_field(row, self._col_index, "hwNum", -1),
+                _int_field(row, self._col_index, "systemUs", 0),
+                _int_field(row, self._col_index, "deviceUs", 0),
+                _int_field(row, self._col_index, "globalUs", 0))
         return None
 
     def head(self):
@@ -434,13 +452,13 @@ def resolve_ts_source(requested, devices, sensor, lines):
             chosen = "global"
         elif device_valid:
             chosen = "device"
-            notes.append("Auto-degraded to device timestamps (global_ts_us all 0, device may not support global timestamp)")
+            notes.append("Auto-degraded to device timestamps (globalUs all 0, device may not support global timestamp)")
         else:
             chosen = "device"
             notes.append("WARN: both global and device timestamps are abnormal; still matching on device")
     elif requested == "global" and not global_valid:
         invalid = [d.index for d in devices if not d.is_ts_valid("global")]
-        notes.append("WARN: global selected but dev%s has all-zero global_ts_us" % invalid)
+        notes.append("WARN: global selected but dev%s has all-zero globalUs" % invalid)
     elif requested == "device" and not device_valid:
         notes.append("WARN: device timestamps are abnormal")
     for n in notes:
@@ -456,169 +474,280 @@ def resolve_per_device_ts(requested, streams):
     """Resolve the pairing time base for the depth/color streams of ONE device."""
     global_valid = all(s.is_ts_valid("global") for s in streams)
     if requested == "auto":
-        return ("global", "") if global_valid else ("device", " - global_ts_us all 0")
+        return ("global", "") if global_valid else ("device", " - globalUs all 0")
     if requested == "global" and not global_valid:
-        return "global", " - WARN global_ts_us all 0"
-    return "device", ""
+        return "global", " - WARN globalUs all 0"
+    return requested, ""
 
 
-def analyze_sensor(sensor, devices_map, ts_source, half_gap_us, threshold, lines, out_dir):
-    """Multi-device matching for one sensor; streams the CSVs and writes
-    matched/failed rows as they are produced."""
-    lines.append("\n========== Sensor: %s ==========" % sensor.upper())
-    devices = sorted(devices_map.values(), key=lambda x: x.index)
-    if len(devices) < 2:
-        lines.append("    Fewer than 2 devices, cannot evaluate sync, skip")
-        return 0, 0
+class DeviceTriggerReader:
+    """Streams complete trigger groups made from all streams of one device."""
+    def __init__(self, index, streams, ts_source, half_gap_us, on_unmatched):
+        self.index = index
+        self.ts_source = ts_source
+        self.half_gap_us = half_gap_us
+        self.streams = streams
+        self.on_unmatched = on_unmatched
+        self.readers = {name: FrameReader(stats, ts_source).open()
+                        for name, stats in streams.items()}
+        self._head = None
 
-    for d in devices:
-        lines.append("    dev%d(%s): %d frames" % (d.index, d.sn, d.frame_count))
+    def close(self):
+        for reader in self.readers.values():
+            reader.close()
 
-    if any(d.frame_count for d in devices):
-        t_min = min(d.ts_range(ts_source)[0] for d in devices if d.frame_count)
-        t_max = max(d.ts_range(ts_source)[1] for d in devices if d.frame_count)
+    def _next_group(self):
+        while True:
+            frames = {name: reader.head() for name, reader in self.readers.items()}
+            available = [(frame.ts(self.ts_source), name)
+                         for name, frame in frames.items() if frame is not None]
+            if not available:
+                return None
+            anchor_ts, anchor_name = min(available)
+            if all(frame is not None and frame.ts(self.ts_source) - anchor_ts <= self.half_gap_us
+                   for frame in frames.values()):
+                for reader in self.readers.values():
+                    reader.advance()
+                return anchor_ts, frames
+            frame = self.readers[anchor_name].head()
+            self.on_unmatched(self.index, anchor_name, self.streams[anchor_name], frame)
+            self.readers[anchor_name].advance()
+
+    def head(self):
+        if self._head is None:
+            self._head = self._next_group()
+        return self._head
+
+    def head_ts(self):
+        group = self.head()
+        return group[0] if group is not None else None
+
+    def advance(self):
+        self._head = None
+
+
+def analyze_multi_device_groups(sensors_data, requested_ts, half_gap_us, threshold, lines, out_dir):
+    """Match complete per-device trigger groups across devices."""
+    indices = sorted(set(index for streams in sensors_data.values() for index in streams))
+    common_sensors = sorted(sensor for sensor, devices in sensors_data.items()
+                            if all(index in devices and devices[index].frame_count for index in indices))
+    lines.append("\n========== Multi-device sync ==========")
+    if len(indices) < 2 or not common_sensors:
+        lines.append("    Fewer than 2 devices or no common configured streams, skip")
+        return
+
+    all_streams = [sensors_data[sensor][index] for index in indices for sensor in common_sensors]
+    ts_source = resolve_ts_source(requested_ts, all_streams, "multi-device sync", lines)
+    local_unmatched = Counter()
+    sinks = {}
+    failed_sinks = {}
+    abnormal = Counter()
+    failed = Counter()
+    for sensor in common_sensors:
+        header = ["groupId", "diffGlobalUs", "diffDeviceUs"]
+        for index in indices:
+            header += ["dev%dSwNum" % index, "dev%dHwNum" % index, "dev%dSystemUs" % index,
+                       "dev%dGlobalUs" % index, "dev%dDeviceUs" % index]
+        sinks[sensor] = CsvSink(os.path.join(out_dir, "sync_matched_%s.csv" % sensor), header)
+        failed_sinks[sensor] = CsvSink(
+            os.path.join(out_dir, "sync_failed_%s.csv" % sensor),
+            ["stage", "devIndex", "sn", "rowId", "swNum", "hwNum", "systemUs", "deviceUs", "globalUs"])
+
+    def on_device_unmatched(index, sensor, stats, frame):
+        local_unmatched[sensor] += 1
+        failed_sinks[sensor].write([
+            "deviceLocal", index, stats.sn, frame.row_id, frame.sw_frame_num,
+            frame.hw_frame_num, frame.system_ts, frame.device_ts, frame.global_ts])
+
+    readers = [DeviceTriggerReader(
+        index, {sensor: sensors_data[sensor][index] for sensor in common_sensors}, ts_source, half_gap_us,
+        on_device_unmatched)
+        for index in indices]
+
+    def on_group(device_groups):
+        group_id = sinks[common_sensors[0]].rows
+        for sensor in common_sensors:
+            frames = [group[1][sensor] for group in device_groups]
+            global_values = [frame.global_ts for frame in frames]
+            device_values = [frame.device_ts for frame in frames]
+            row = [group_id,
+                   max(global_values) - min(global_values) if all(global_values) else "",
+                   max(device_values) - min(device_values) if all(device_values) else ""]
+            for frame in frames:
+                row += [frame.sw_frame_num, frame.hw_frame_num, frame.system_ts,
+                        frame.global_ts, frame.device_ts]
+            sinks[sensor].write(row)
+            timestamps = [frame.ts(ts_source) for frame in frames]
+            if max(timestamps) - min(timestamps) >= threshold:
+                abnormal[sensor] += 1
+
+    def on_fail(reader, device_group):
+        for sensor, frame in device_group[1].items():
+            stats = reader.streams[sensor]
+            failed_sinks[sensor].write([
+                "crossDevice", reader.index, stats.sn, frame.row_id, frame.sw_frame_num,
+                frame.hw_frame_num, frame.system_ts, frame.device_ts, frame.global_ts])
+            failed[sensor] += 1
+
+    try:
+        groups, unmatched = match_streaming(readers, half_gap_us, on_group, on_fail)
+    finally:
+        for reader in readers:
+            reader.close()
+        for sink in sinks.values():
+            sink.close()
+        for sink in failed_sinks.values():
+            sink.close()
+
+    lines.append("    Devices          : %s" % ", ".join("dev%d" % index for index in indices))
+    lines.append("    Common streams   : %s" % ", ".join(common_sensors))
+    for sensor, devices in sorted(sensors_data.items()):
+        if sensor not in common_sensors:
+            unavailable = [index for index in indices
+                           if index not in devices or not devices[index].frame_count]
+            lines.append("    Excluded stream  : %s (missing or empty on dev%s)" % (sensor, unavailable))
+    device_group_count = groups * len(indices) + unmatched
+    lines.append("    Device-local stream grouping:")
+    for sensor in common_sensors:
+        sensor_streams = sensors_data[sensor]
+        captured = sum(sensor_streams[index].frame_count for index in indices)
+        lines.append("      %-16s: %d frames captured, %d not grouped" %
+                     (sensor, captured, local_unmatched[sensor]))
+        for index in indices:
+            stats = sensor_streams[index]
+            lines.append("        dev%d(%s): %d frames" % (index, stats.sn, stats.frame_count))
+        t_min = min(stats.ts_range(ts_source)[0] for stats in sensor_streams.values())
+        t_max = max(stats.ts_range(ts_source)[1] for stats in sensor_streams.values())
         duration_s = (t_max - t_min) / 1e6
         if duration_s > 0:
-            min_frames = min(d.frame_count for d in devices)
-            lines.append("    Duration: %.3f s  (~%.2f fps)" % (duration_s, min_frames / duration_s))
+            min_frames = min(stats.frame_count for stats in sensor_streams.values())
+            lines.append("        Duration: %.3f s  (~%.2f fps)" % (duration_s, min_frames / duration_s))
 
-    global_ok = all(d.is_ts_valid("global") for d in devices)
-    device_ok = all(d.is_ts_valid("device") for d in devices)
-    matched_header = ["groupId", "diffGlobalUs", "diffDeviceUs"]
-    for d in devices:
-        prefix = "dev%d" % d.index
-        matched_header += [prefix + "SwNum",
-                           prefix + "HwNum",
-                           prefix + "SystemUs",
-                           prefix + "GlobalUs",
-                           prefix + "DeviceUs"]
-    matched_sink = CsvSink(os.path.join(out_dir, "sync_matched_%s.csv" % sensor), matched_header)
-    failed_sink = CsvSink(os.path.join(out_dir, "sync_failed_%s.csv" % sensor),
-                          ["sn", "rowId", "swNum", "hwNum", "systemUs", "deviceUs", "globalUs"])
-    abnormal_count = [0]
+    lines.append("    Cross-device group completeness: %s%% (%d matched groups, %d unmatched device groups; "
+                 "%d / %d per-device groups matched)" %
+                 (fmt_pct(groups * len(indices), device_group_count), groups, unmatched,
+                  groups * len(indices), device_group_count))
+    for sensor in common_sensors:
+        lines.append("      %s:" % sensor)
+        lines.append("        Abnormal (>= %.0fus): %s%% (%d / %d)" %
+                     (threshold, fmt_pct(abnormal[sensor], groups), abnormal[sensor], groups))
+        lines.append("        Cross-device unmatched frames: %d" % failed[sensor])
+        if local_unmatched[sensor] or failed[sensor]:
+            lines.append("        Failed CSV: %s" % failed_sinks[sensor].path)
+        if groups:
+            lines.append("        Matched CSV: %s (%d groups)" % (sinks[sensor].path, groups))
 
-    def on_group(group):
-        gid = matched_sink.rows
-        g_list = [f.global_ts for f in group]
-        d_list = [f.device_ts for f in group]
-        row = [gid,
-               (max(g_list) - min(g_list)) if global_ok else "",
-               (max(d_list) - min(d_list)) if device_ok else ""]
-        for f in group:
-            row += [f.sw_frame_num, f.hw_frame_num, f.system_ts, f.global_ts, f.device_ts]
-        matched_sink.write(row)
-        ts_list = [f.ts(ts_source) for f in group]
-        if max(ts_list) - min(ts_list) >= threshold:
-            abnormal_count[0] += 1
 
-    def on_fail(reader, frame):
-        failed_sink.write([reader.stats.sn, frame.row_id, frame.sw_frame_num,
-                           frame.hw_frame_num, frame.system_ts, frame.device_ts,
-                           frame.global_ts])
+def derive_pairings(sensors_data):
+    """Pair up every two sensors that coexist on the same device, e.g.
+    depth/color or color_left/color_right."""
+    names = sorted(sensors_data)
+    pairings = []
+    for i, first in enumerate(names):
+        for second in names[i + 1:]:
+            for index in sensors_data[first]:
+                if index in sensors_data[second]:
+                    pairings.append((first, second))
+                    break
+    return pairings
 
-    readers = [FrameReader(d, ts_source).open() for d in devices]
-    try:
-        groups, failed = match_streaming(readers, half_gap_us, on_group, on_fail)
-    finally:
-        for r in readers:
-            r.close()
-        matched_sink.close()
-        failed_sink.close()
 
-    total_anchors = groups + failed
-    lines.append("    Completeness      : %s%% (%d groups, %d unmatched)" % (fmt_pct(groups, total_anchors), groups, failed))
-
-    if not groups:
-        lines.append("    (no complete groups, cannot evaluate)")
-        return groups, failed
-
-    lines.append("    Abnormal (>= %.0fus): %s%% (%d / %d)" %
-                 (threshold, fmt_pct(abnormal_count[0], groups), abnormal_count[0], groups))
-    if failed:
-        lines.append("    Failed CSV: %s (%d unmatched)" % (failed_sink.path, failed))
-    if groups:
-        lines.append("    Matched CSV: %s (%d groups)" % (matched_sink.path, groups))
-    return groups, failed
+def sensor_csv_name(sensor):
+    first, *rest = sensor.split("_")
+    return first + "".join(word.capitalize() for word in rest)
 
 
 def analyze_per_device(sensors_data, ts_source, frame_num_source, half_gap_us, per_dir, lines):
-    """Single-device checks per device: depth-color pairing diff + per-stream drop stats."""
-    lines.append("\n========== Intra-device checks (depth-color, frame drops) ==========")
-    indices = sorted(set(sensors_data["depth"]) | set(sensors_data["color"]))
+    """Single-device checks for same-device sensor pairings and frame drops."""
+    lines.append("\n========== Intra-device checks (same-device pairings, frame drops) ==========")
+    pairings = derive_pairings(sensors_data)
+    indices = sorted(set(index for streams in sensors_data.values() for index in streams))
     drop_rows = []
     files_written = 0
 
     for idx in indices:
-        depth = sensors_data["depth"].get(idx)
-        color = sensors_data["color"].get(idx)
-        sn = (depth or color).sn
-        streams = [s for s in (depth, color) if s and s.frame_count]
+        streams_by_name = {name: devices.get(idx) for name, devices in sensors_data.items()}
+        streams = [s for s in streams_by_name.values() if s and s.frame_count]
+        if not streams:
+            continue
+        sn = streams[0].sn
 
         fn_src = frame_num_source
         fn_note = ""
         if frame_num_source == "auto":
             fn_src = "hw" if all(s.hw_valid for s in streams) else "sw"
             if fn_src == "sw":
-                fn_note = " (hw_frame_num all -1)"
+                fn_note = " (hwNum all -1)"
         elif frame_num_source == "hw" and not all(s.hw_valid for s in streams):
-            lines.append("    dev%d(%s) WARN: --frame-num-source hw but hw_frame_num all -1, drop detection unreliable" % (idx, sn))
+            lines.append("    dev%d(%s) WARN: --frame-num-source hw but hwNum all -1, drop detection unreliable" % (idx, sn))
 
         lines.append("")
-        if depth and color and depth.frame_count and color.frame_count:
-            src, ts_note = resolve_per_device_ts(ts_source, [depth, color])
-            lines.append("    dev%d(%s)" % (idx, sn))
-            lines.append("        ts source       : %s%s" % (src, ts_note.replace(" - ", " (") + (")" if ts_note else "")))
-            lines.append("        frame num       : %s%s" % (fn_src.upper(), fn_note))
-            lines.append("        frames          : depth %d, color %d" % (depth.frame_count, color.frame_count))
+        lines.append("    dev%d(%s)" % (idx, sn))
+        lines.append("      frame num       : %s%s" % (fn_src.upper(), fn_note))
+        lines.append("      streams         : " + ", ".join(
+            "%s %d" % (name, s.frame_count)
+            for name, s in sorted(streams_by_name.items()) if s))
 
-            global_ok = depth.is_ts_valid("global") and color.is_ts_valid("global")
-            device_ok = depth.is_ts_valid("device") and color.is_ts_valid("device")
-            path = os.path.join(per_dir, "per_device_dev%d_%s.csv" % (idx, sn))
-            sink = CsvSink(path, ["groupId", "diffGlobalUs", "diffDeviceUs",
-                                  "depthSwNum", "depthHwNum", "depthSystemUs", "depthGlobalUs", "depthDeviceUs",
-                                  "colorSwNum", "colorHwNum", "colorSystemUs", "colorGlobalUs", "colorDeviceUs"])
-            g_diffs = MinMax()
-            d_diffs = MinMax()
+        for first_name, second_name in pairings:
+            first = streams_by_name.get(first_name)
+            second = streams_by_name.get(second_name)
+            if not first or not second or not first.frame_count or not second.frame_count:
+                continue
+
+            src, ts_note = resolve_per_device_ts(ts_source, [first, second])
+            global_ok = first.is_ts_valid("global") and second.is_ts_valid("global")
+            device_ok = first.is_ts_valid("device") and second.is_ts_valid("device")
+            path = os.path.join(per_dir, "per_device_dev%d_%s_%s_%s.csv" %
+                                (idx, sn, first_name, second_name))
+            header = ["groupId", "diffGlobalUs", "diffDeviceUs"]
+            for name in (first_name, second_name):
+                prefix = sensor_csv_name(name)
+                header.extend(prefix + suffix for suffix in ("SwNum", "HwNum", "SystemUs", "GlobalUs", "DeviceUs"))
+            sink = CsvSink(path, header)
+            global_diffs = MinMax()
+            device_diffs = MinMax()
 
             def on_group(pair):
-                d, c = pair[0], pair[1]
-                g_diffs.add(d.global_ts - c.global_ts)
-                d_diffs.add(d.device_ts - c.device_ts)
+                first_frame, second_frame = pair
+                global_diff = first_frame.global_ts - second_frame.global_ts
+                device_diff = first_frame.device_ts - second_frame.device_ts
+                global_diffs.add(global_diff)
+                device_diffs.add(device_diff)
                 sink.write([sink.rows,
-                            (d.global_ts - c.global_ts) if global_ok else "",
-                            (d.device_ts - c.device_ts) if device_ok else "",
-                            d.sw_frame_num, d.hw_frame_num, d.system_ts, d.global_ts, d.device_ts,
-                            c.sw_frame_num, c.hw_frame_num, c.system_ts, c.global_ts, c.device_ts])
+                            global_diff if global_ok else "",
+                            device_diff if device_ok else "",
+                            first_frame.sw_frame_num, first_frame.hw_frame_num, first_frame.system_ts, first_frame.global_ts, first_frame.device_ts,
+                            second_frame.sw_frame_num, second_frame.hw_frame_num, second_frame.system_ts, second_frame.global_ts, second_frame.device_ts])
 
             def on_fail(reader, frame):
-                pass  # per-device pairing counts unmatched frames but writes no failed CSV
+                pass
 
-            readers = [FrameReader(depth, src).open(), FrameReader(color, src).open()]
+            readers = [FrameReader(first, src).open(), FrameReader(second, src).open()]
             try:
                 groups, failed = match_streaming(readers, half_gap_us, on_group, on_fail)
             finally:
-                for r in readers:
-                    r.close()
+                for reader in readers:
+                    reader.close()
                 sink.close()
 
-            lines.append("        pairs           : %d (unmatched %d)" % (groups, failed))
-            if groups:
-                if global_ok:
-                    lines.append("        global diff     : %d ~ %d us (depth - color)" % (g_diffs.lo, g_diffs.hi))
-                else:
-                    lines.append("        global diff     : n/a (global_ts_us invalid)")
-                if src == "device" and device_ok:
-                    lines.append("        device diff     : %d ~ %d us (depth - color)" % (d_diffs.lo, d_diffs.hi))
-                lines.append("        CSV             : %s" % path)
-                files_written += 1
-        else:
-            lines.append("    dev%d(%s)" % (idx, sn))
-            lines.append("        frame num       : %s%s" % (fn_src.upper(), fn_note))
-            lines.append("        pairing         : skip (only one stream has data)")
+            lines.append("      pairing %s/%s : %d pairs, %d unmatched, ts=%s%s" %
+                         (first_name, second_name, groups, failed, src, ts_note))
+            if not groups:
+                continue
+            if src == "global" and global_ok:
+                lines.append("        global diff  : %d ~ %d us (%s - %s)" %
+                             (global_diffs.lo, global_diffs.hi, first_name, second_name))
+            elif src == "global":
+                lines.append("        global diff  : n/a (globalUs invalid)")
+            elif device_ok:
+                lines.append("        device diff  : %d ~ %d us (%s - %s)" %
+                             (device_diffs.lo, device_diffs.hi, first_name, second_name))
+            lines.append("        CSV          : %s" % path)
+            files_written += 1
 
         starts = []
         parts = []
-        for label, s in (("depth", depth), ("color", color)):
+        for label, s in sorted(streams_by_name.items()):
             if not s or not s.frame_count:
                 continue
             drops = s.hw_drops if fn_src == "hw" else s.sw_drops
@@ -629,11 +758,11 @@ def analyze_per_device(sensors_data, ts_source, frame_num_source, half_gap_us, p
             if drops.first_num is not None and drops.first_num > 1:
                 starts.append("%s at %sNum %d" % (label, "hw" if fn_src == "hw" else "sw", drops.first_num))
             for m in drops.missing:
-                drop_rows.append((sn, label, fn_src, m))
+                drop_rows.append((sn, sensor_csv_name(label), fn_src, m))
         if parts:
-            lines.append("        dropped frames  : " + ", ".join(parts) + "  (positions in Drops CSV)")
+            lines.append("      dropped frames  : " + ", ".join(parts) + "  (positions in Drops CSV)")
         if starts:
-            lines.append("        first csv row    : " + ", ".join(starts) + "  (earlier frames not captured, not counted as drops)")
+            lines.append("      first csv row   : " + ", ".join(starts) + "  (earlier frames not captured, not counted as drops)")
 
     if drop_rows:
         sink = CsvSink(os.path.join(per_dir, "per_device_drops.csv"),
@@ -650,18 +779,6 @@ def analyze_per_device(sensors_data, ts_source, frame_num_source, half_gap_us, p
 
 
 # --------------------------------------------------------------------------- #
-def clean_output_dirs(base_out):
-    """Delete analysis CSVs left by a previous run (zero-row sinks write no
-    file, so without this a stale result would survive into the current one)."""
-    for sub in ("analysis_multi_device", "analysis_per_device"):
-        for pattern in ("sync_matched_*.csv", "sync_failed_*.csv", "per_device_*.csv"):
-            for path in glob.glob(os.path.join(base_out, sub, pattern)):
-                try:
-                    os.remove(path)
-                except OSError as e:
-                    print("WARN: could not remove stale output %s: %s" % (path, e))
-
-
 def main():
     parser = argparse.ArgumentParser(
         description="Multi-device sync timestamp CSV analyzer",
@@ -692,9 +809,9 @@ def main():
         print("ERROR: no sync_*_dev*_<SN>.csv found under %s" % data_dir)
         return 1
     if conflicts:
-        print("ERROR: one devN maps to multiple serial numbers; clean the data dir or analyze one batch per directory:")
-        for c in conflicts:
-            print("  " + c)
+        print("ERROR: a device index maps to conflicting stream identities; analyze one capture batch at a time:")
+        for conflict in conflicts:
+            print("  " + conflict)
         return 1
 
     threshold = args.threshold
@@ -717,34 +834,26 @@ def main():
     base_out = args.output or data_dir
     out_dir = os.path.join(base_out, "analysis_multi_device")
     os.makedirs(out_dir, exist_ok=True)
-    clean_output_dirs(base_out)
 
     print("=" * 60)
     print("Multi-device sync CSV analysis")
     print("  Data dir   : %s" % data_dir)
     print("  Frame rate : %.2f fps%s" % (fps, fps_note))
-    print("    - frames from all devices are grouped when their timestamps fall within")
-    print("      half a frame interval (%.0f us); a wrong fps gives a wrong tolerance" % half_gap_us)
+    print("    - all common streams are grouped per device, then device groups are matched")
+    print("      within half a frame interval (%.0f us); a wrong fps gives a wrong tolerance" % half_gap_us)
     print("  Threshold  : %.0f us" % threshold)
     print("    - a matched group whose max-min timestamp range reaches this value")
     print("      is counted as Abnormal")
     print("  Time base  : %s" % ts_source)
-    print("    - timestamps used for matching; global = global_ts_us, device = device_ts_us,")
+    print("    - timestamps used for matching; global = globalUs, device = deviceUs,")
     print("      auto = global when available, degrades to device otherwise")
     print("  Frame num  : %s" % args.frame_num_source)
-    print("    - frame number used for drop detection; hw = hw_frame_num, sw = sw_frame_num,")
+    print("    - frame number used for drop detection; hw = hwNum, sw = swNum,")
     print("      auto = hw when available, degrades to sw otherwise (see 'frame num' per device)")
     print("=" * 60)
 
     lines = []
-    for sensor in ("depth", "color"):
-        devices = sensors_data[sensor]
-        if not devices:
-            lines.append("\n========== Sensor: %s ==========" % sensor.upper())
-            lines.append("    No data, skip")
-            continue
-        chosen_ts = resolve_ts_source(ts_source, list(devices.values()), sensor, lines)
-        analyze_sensor(sensor, devices, chosen_ts, half_gap_us, threshold, lines, out_dir)
+    analyze_multi_device_groups(sensors_data, ts_source, half_gap_us, threshold, lines, out_dir)
 
     per_dir = os.path.join(base_out, "analysis_per_device")
     analyze_per_device(sensors_data, ts_source, args.frame_num_source, half_gap_us, per_dir, lines)

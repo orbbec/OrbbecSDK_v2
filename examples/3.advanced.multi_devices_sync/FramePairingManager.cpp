@@ -2,6 +2,7 @@
 #include <chrono>
 #include <iostream>
 #include <sstream>
+#include <stdexcept>
 
 static constexpr size_t MAX_QUEUE_SIZE = 600;
 static constexpr size_t CSV_BUF_SIZE   = 65536;
@@ -12,9 +13,10 @@ FramePairingManager::~FramePairingManager() {
     release();
 }
 
-void FramePairingManager::init(const std::vector<std::string> &deviceSNs, const std::string &outputDir) {
+void FramePairingManager::init(const std::vector<std::string> &deviceSNs, const std::vector<std::vector<std::string>> &deviceStreamNames, const std::string &outputDir) {
     // Close any previously opened sinks before rebuilding (supports re-init).
-    for(auto &s: sinks_) {
+    for(auto &entry: sinks_) {
+        auto &s = entry.second;
         if(!s)
             continue;
         std::lock_guard<std::mutex> lk(s->mtx);
@@ -28,24 +30,25 @@ void FramePairingManager::init(const std::vector<std::string> &deviceSNs, const 
     deviceCount_ = deviceSNs.size();
     deviceSNs_   = deviceSNs;
     sinks_.clear();
-    sinks_.reserve(deviceCount_ * 2);
-    for(size_t d = 0; d < deviceCount_; ++d) {
-        sinks_.emplace_back(std::make_shared<SensorSink>());
-        sinks_.emplace_back(std::make_shared<SensorSink>());
+    if(deviceStreamNames.size() != deviceCount_) {
+        throw std::invalid_argument("The stream name list must contain one stream-name list per device");
     }
+    for(size_t d = 0; d < deviceCount_; ++d) {
+        for(const auto &streamName: deviceStreamNames[d]) {
+            auto key = makeSinkKey(d, streamName);
+            if(sinks_.count(key) != 0) {
+                throw std::invalid_argument("Duplicate stream configured for device " + std::to_string(d) + ": " + streamName);
+            }
+            auto s = std::make_shared<SensorSink>();
+            s->fileBuf.assign(CSV_BUF_SIZE, 0);
+            openSinkCsv(*s, outputDir + "/sync_" + streamName + "_dev" + std::to_string(d) + "_" + deviceSNs_[d] + ".csv");
+            sinks_.emplace(key, s);
+        }
+    }
+}
 
-    for(size_t d = 0; d < deviceCount_; ++d) {
-        {
-            auto &s = sinks_[sinkIndex(d, false)];
-            s->fileBuf.assign(CSV_BUF_SIZE, 0);
-            openSinkCsv(*s, outputDir + "/sync_depth_dev" + std::to_string(d) + "_" + deviceSNs_[d] + ".csv");
-        }
-        {
-            auto &s = sinks_[sinkIndex(d, true)];
-            s->fileBuf.assign(CSV_BUF_SIZE, 0);
-            openSinkCsv(*s, outputDir + "/sync_color_dev" + std::to_string(d) + "_" + deviceSNs_[d] + ".csv");
-        }
-    }
+std::string FramePairingManager::makeSinkKey(size_t deviceIndex, const std::string &streamName) const {
+    return std::to_string(deviceIndex) + ":" + streamName;
 }
 
 void FramePairingManager::openSinkCsv(SensorSink &sink, const std::string &path) {
@@ -65,43 +68,25 @@ void FramePairingManager::openSinkCsv(SensorSink &sink, const std::string &path)
 }
 
 void FramePairingManager::writeCsvHeader(std::ostream &csv) {
-    csv << "row_id,sw_frame_num,hw_frame_num,system_ts_us,device_ts_us,global_ts_us\n";
+    csv << "rowId,swNum,hwNum,systemUs,deviceUs,globalUs\n";
 }
 
 void FramePairingManager::writeCsvRow(std::ostream &csv, uint64_t rowId, const DeviceTimestamp &t) {
     csv << rowId << "," << t.swFrameNum << "," << t.hwFrameNum << "," << t.systemTs << "," << t.deviceTs << "," << t.globalTs << "\n";
 }
 
-void FramePairingManager::pushDepthFrame(int deviceIndex, int64_t hwFrameNum, int64_t swFrameNum, int64_t systemTs, int64_t deviceTs, int64_t globalTs) {
+void FramePairingManager::pushFrame(int deviceIndex, const std::string &streamName, int64_t hwFrameNum, int64_t swFrameNum, int64_t systemTs, int64_t deviceTs, int64_t globalTs) {
     if(!recording_.load()) {
         return;
     }
     if(static_cast<size_t>(deviceIndex) >= deviceCount_) {
         return;
     }
-    auto                       &s = sinks_[sinkIndex(deviceIndex, false)];
-    std::lock_guard<std::mutex> lk(s->mtx);
-    if(s->queue.size() >= MAX_QUEUE_SIZE) {
-        s->queue.pop_front();
-    }
-    DeviceTimestamp t;
-    t.hwFrameNum = hwFrameNum;
-    t.swFrameNum = swFrameNum;
-    t.systemTs   = systemTs;
-    t.deviceTs   = deviceTs;
-    t.globalTs   = globalTs;
-    s->queue.push_back(t);
-    ++s->capturedCounter;
-}
-
-void FramePairingManager::pushColorFrame(int deviceIndex, int64_t hwFrameNum, int64_t swFrameNum, int64_t systemTs, int64_t deviceTs, int64_t globalTs) {
-    if(!recording_.load()) {
+    auto sinkIt = sinks_.find(makeSinkKey(static_cast<size_t>(deviceIndex), streamName));
+    if(sinkIt == sinks_.end()) {
         return;
     }
-    if(static_cast<size_t>(deviceIndex) >= deviceCount_) {
-        return;
-    }
-    auto                       &s = sinks_[sinkIndex(deviceIndex, true)];
+    auto                       &s = sinkIt->second;
     std::lock_guard<std::mutex> lk(s->mtx);
     if(s->queue.size() >= MAX_QUEUE_SIZE) {
         s->queue.pop_front();
@@ -153,7 +138,8 @@ void FramePairingManager::flushThreadFunc() {
         if(!recording_.load()) {
             continue;
         }
-        for(auto &s: sinks_) {
+        for(auto &entry: sinks_) {
+            auto &s = entry.second;
             if(s)
                 flushSink(*s);
         }
@@ -178,7 +164,8 @@ void FramePairingManager::stopBackgroundFlush() {
         flushThread_.join();
     }
     // Drain anything still queued.
-    for(auto &s: sinks_) {
+    for(auto &entry: sinks_) {
+        auto &s = entry.second;
         if(s)
             flushSink(*s);
     }
@@ -189,7 +176,8 @@ void FramePairingManager::setRecording(bool v) {
 }
 
 void FramePairingManager::resetCounters() {
-    for(auto &s: sinks_) {
+    for(auto &entry: sinks_) {
+        auto                       &s = entry.second;
         std::lock_guard<std::mutex> lk(s->mtx);
         s->capturedCounter = 0;
         s->rowId           = 0;
@@ -197,44 +185,13 @@ void FramePairingManager::resetCounters() {
     }
 }
 
-uint64_t FramePairingManager::getColorCapturedCount(size_t deviceIndex) const {
-    if(deviceIndex >= deviceCount_) {
-        return 0;
-    }
-    auto                       &s = sinks_[sinkIndex(deviceIndex, true)];
-    std::lock_guard<std::mutex> lk(s->mtx);
-    return s->capturedCounter;
-}
-
-uint64_t FramePairingManager::getDepthCapturedCount(size_t deviceIndex) const {
-    if(deviceIndex >= deviceCount_) {
-        return 0;
-    }
-    auto                       &s = sinks_[sinkIndex(deviceIndex, false)];
-    std::lock_guard<std::mutex> lk(s->mtx);
-    return s->capturedCounter;
-}
-
-uint64_t FramePairingManager::getColorRowsWritten(size_t deviceIndex) const {
-    if(deviceIndex >= deviceCount_) {
-        return 0;
-    }
-    return sinks_[sinkIndex(deviceIndex, true)]->rowsWritten.load();
-}
-
-uint64_t FramePairingManager::getDepthRowsWritten(size_t deviceIndex) const {
-    if(deviceIndex >= deviceCount_) {
-        return 0;
-    }
-    return sinks_[sinkIndex(deviceIndex, false)]->rowsWritten.load();
-}
-
 void FramePairingManager::release() {
     stopBackgroundFlush();
     if(destroy_.exchange(true)) {
         return;
     }
-    for(auto &s: sinks_) {
+    for(auto &entry: sinks_) {
+        auto &s = entry.second;
         if(!s)
             continue;
         std::lock_guard<std::mutex> lk(s->mtx);

@@ -189,6 +189,8 @@ enum orb_mux_pad {
     ORB_MUX_PAD_IR_L,
     ORB_MUX_PAD_IR_R,
     ORB_MUX_PAD_RGB,
+    ORB_MUX_PAD_RGB_L,
+    ORB_MUX_PAD_RGB_R,
     ORB_MUX_PAD_COUNT,
 };
 //----------------------------------------------------

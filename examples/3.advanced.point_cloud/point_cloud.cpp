@@ -42,15 +42,22 @@ int main(void) try {
 
     // enable color stream with RGB format if supported, otherwise fall back to the default format; skip if no color sensor
     if(hasColor) {
-        auto colorProfileList   = pipeline->getStreamProfileList(OB_SENSOR_COLOR);
-        bool rgbFormatSupported = false;
-        for(uint32_t i = 0; i < colorProfileList->getCount(); i++) {
-            if(colorProfileList->getProfile(i)->format() == OB_FORMAT_RGB) {
-                rgbFormatSupported = true;
-                break;
-            }
+        auto devInfo = pipeline->getDevice()->getDeviceInfo();
+        if(ob_smpl::isPhysis257gDevice(devInfo->getVid(), devInfo->getPid())) {
+            // Use the default YUYV profile to match the default depth frame rate.
+            config->enableVideoStream(OB_STREAM_COLOR, OB_WIDTH_ANY, OB_HEIGHT_ANY, OB_FPS_ANY, OB_FORMAT_YUYV);
         }
-        config->enableVideoStream(OB_STREAM_COLOR, OB_WIDTH_ANY, OB_HEIGHT_ANY, OB_FPS_ANY, rgbFormatSupported ? OB_FORMAT_RGB : OB_FORMAT_ANY);
+        else {
+            auto colorProfileList   = pipeline->getStreamProfileList(OB_SENSOR_COLOR);
+            bool rgbFormatSupported = false;
+            for(uint32_t i = 0; i < colorProfileList->getCount(); i++) {
+                if(colorProfileList->getProfile(i)->format() == OB_FORMAT_RGB) {
+                    rgbFormatSupported = true;
+                    break;
+                }
+            }
+            config->enableVideoStream(OB_STREAM_COLOR, OB_WIDTH_ANY, OB_HEIGHT_ANY, OB_FPS_ANY, rgbFormatSupported ? OB_FORMAT_RGB : OB_FORMAT_ANY);
+        }
     }
     else {
         std::cout << "Current device has no color sensor, skip enabling color stream! Only depth point cloud is supported." << std::endl;

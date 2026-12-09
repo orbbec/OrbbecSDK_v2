@@ -211,6 +211,8 @@ inline std::string convertFormatToString(OBFormat format) {
         return sensor_msgs::image_encodings::BYR2;
     else if(format == OB_FORMAT_RW16)
         return sensor_msgs::image_encodings::RW16;
+    else if(format == OB_FORMAT_RW10)
+        return sensor_msgs::image_encodings::RW10;
     else if(format == OB_FORMAT_LIDAR_POINT)
         return LiDARPoint3D;
     else if(format == OB_FORMAT_LIDAR_SPHERE_POINT)
@@ -281,6 +283,8 @@ inline OBFormat convertStringToFormat(const std::string &encoding) {
         return OB_FORMAT_BYR2;
     else if(encoding == sensor_msgs::image_encodings::RW16)
         return OB_FORMAT_RW16;
+    else if(encoding == sensor_msgs::image_encodings::RW10)
+        return OB_FORMAT_RW10;
     else if(encoding == LiDARPoint3D)
         return OB_FORMAT_LIDAR_POINT;
     else if(encoding == LiDARSpherePoint3D)

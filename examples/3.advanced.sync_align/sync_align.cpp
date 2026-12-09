@@ -54,17 +54,28 @@ int main(void) try {
     // Configure which streams to enable or disable for the Pipeline by creating a Config
     auto config = std::make_shared<ob::Config>();
 
+    auto devInfo      = pipe->getDevice()->getDeviceInfo();
+    auto vid          = devInfo->getVid();
+    auto pid          = devInfo->getPid();
+    auto depthProfile = ob_smpl::isPhysis257gDevice(vid, pid) ? pipe->getStreamProfileList(OB_SENSOR_DEPTH)->getVideoStreamProfile() : nullptr;
+
     // enable color stream with RGB format if supported, otherwise fall back to the default format; MJPG is not supported by most filters
     try {
         auto colorProfileList   = pipe->getStreamProfileList(OB_SENSOR_COLOR);
-        bool rgbFormatSupported = false;
-        for(uint32_t i = 0; i < colorProfileList->getCount(); i++) {
-            if(colorProfileList->getProfile(i)->format() == OB_FORMAT_RGB) {
-                rgbFormatSupported = true;
-                break;
-            }
+        if(depthProfile) {
+            // Match the default depth profile and keep RGB for color-to-depth alignment.
+            config->enableVideoStream(OB_STREAM_COLOR, depthProfile->getWidth(), depthProfile->getHeight(), depthProfile->getFps(), OB_FORMAT_RGB);
         }
-        config->enableVideoStream(OB_STREAM_COLOR, OB_WIDTH_ANY, OB_HEIGHT_ANY, OB_FPS_ANY, rgbFormatSupported ? OB_FORMAT_RGB : OB_FORMAT_ANY);
+        else {
+            bool rgbFormatSupported = false;
+            for(uint32_t i = 0; i < colorProfileList->getCount(); i++) {
+                if(colorProfileList->getProfile(i)->format() == OB_FORMAT_RGB) {
+                    rgbFormatSupported = true;
+                    break;
+                }
+            }
+            config->enableVideoStream(OB_STREAM_COLOR, OB_WIDTH_ANY, OB_HEIGHT_ANY, OB_FPS_ANY, rgbFormatSupported ? OB_FORMAT_RGB : OB_FORMAT_ANY);
+        }
     }
     catch(ob::Error &) {
         std::cerr << "This sample requires a device with a color sensor." << std::endl;
@@ -83,11 +94,8 @@ int main(void) try {
     pipe->start(config);
 
     std::shared_ptr<ob::UnDistortionFilter> colorUndistort;
-    {
-        auto devInfo = pipe->getDevice()->getDeviceInfo();
-        if(ob_smpl::isDabaiASeriesDevice(devInfo->getVid(), devInfo->getPid())) {
-            colorUndistort = std::make_shared<ob::UnDistortionFilter>(OB_STREAM_COLOR);
-        }
+    if(ob_smpl::isDabaiASeriesDevice(vid, pid)) {
+        colorUndistort = std::make_shared<ob::UnDistortionFilter>(OB_STREAM_COLOR);
     }
 
     // Create a window for rendering and set the resolution of the window
