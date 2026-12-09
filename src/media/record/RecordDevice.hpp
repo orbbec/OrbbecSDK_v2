@@ -49,6 +49,26 @@ private:
         }
     }
 
+    // Records the given value instead of the live one, for properties whose effect is already applied to the recorded pixels.
+    // The range is still taken from the device so that playback keeps the property writable.
+    template <typename T> void writePropertyT(uint32_t id, const T &value) {
+        auto server = device_->getPropertyServer();
+        if(!server->isPropertySupported(id, PROP_OP_READ, PROP_ACCESS_INTERNAL)) {
+            LOG_DEBUG("Property {} is not supported by device, skipping recording value", id);
+            return;
+        }
+
+        try {
+            std::vector<uint8_t> data(sizeof(T));
+            data.assign(reinterpret_cast<const uint8_t *>(&value), reinterpret_cast<const uint8_t *>(&value) + sizeof(T));
+            writer_->writeProperty(id, data.data(), static_cast<uint32_t>(data.size()));
+            writeProperyRangeT<T>(id);
+        }
+        catch(const std::exception &e) {
+            LOG_WARN("Failed to record property: {}, message: {}", id, e.what());
+        }
+    }
+
     template <typename T> void writeProperyRangeT(uint32_t id) {
         auto server = device_->getPropertyServer();
         if(!server->isPropertySupported(id, PROP_OP_READ, PROP_ACCESS_INTERNAL)) {

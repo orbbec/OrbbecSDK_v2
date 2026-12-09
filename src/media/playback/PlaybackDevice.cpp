@@ -25,6 +25,7 @@
 #include "gemini2/G435LeFrameMetadataParserContainer.hpp"
 #include "openni/OpenNIDisparitySensor.hpp"
 #include "openni/DW2DisparitySensor.hpp"
+#include "openni/DWDisparitySensor.hpp"
 #include "openni/MaxDisparitySensor.hpp"
 #include "FilterFactory.hpp"
 #include "PlaybackFrameInterleaveManager.hpp"
@@ -330,17 +331,31 @@ void PlaybackDevice::initSensorList() {
                 auto algParamManager = getComponentT<PlaybackDeviceParamManager>(OB_DEV_COMPONENT_ALG_PARAM_MANAGER);
                 algParamManager->bindDisparityParam(sensor->getStreamProfileList());
 
-                auto processParam = algParamManager->getOpenNIFrameProcessParam();
-                std::dynamic_pointer_cast<DW2DisparitySensor>(sensor)->setFrameProcessParam(processParam);
-
                 auto propServer = getPropertyServer();
-                std::dynamic_pointer_cast<DW2DisparitySensor>(sensor)->markOutputDisparityFrame(true);
 
                 // depth unit - non-G330 specific
                 if(port_->isPropertySupported(OB_PROP_DEPTH_PRECISION_LEVEL_INT)) {
                     OBPropertyValue value{};
                     port_->getRecordedPropertyValue(OB_PROP_DEPTH_PRECISION_LEVEL_INT, &value);
                     std::dynamic_pointer_cast<DW2DisparitySensor>(sensor)->setDepthUnit(
+                        utils::depthPrecisionLevelToUnit(static_cast<OBDepthPrecisionLevel>(value.intValue)));
+                    propServer->setPropertyValueT<int>(OB_PROP_DEPTH_PRECISION_LEVEL_INT, value.intValue);
+                }
+            }
+            else if(isDeviceInOrbbecSeries(OpenniDWPids, vid, pid)) {
+                sensor = std::make_shared<DWDisparitySensor>(this, OB_SENSOR_DEPTH, port_);
+                sensor->setStreamProfileList(port_->getStreamProfileList(OB_SENSOR_DEPTH));
+                sensor->updateFormatFilterConfig({});  // for call convertProfileAsDisparityBasedProfile
+
+                auto algParamManager = getComponentT<PlaybackDeviceParamManager>(OB_DEV_COMPONENT_ALG_PARAM_MANAGER);
+                algParamManager->bindDisparityParam(sensor->getStreamProfileList());
+
+                auto propServer = getPropertyServer();
+
+                if(port_->isPropertySupported(OB_PROP_DEPTH_PRECISION_LEVEL_INT)) {
+                    OBPropertyValue value{};
+                    port_->getRecordedPropertyValue(OB_PROP_DEPTH_PRECISION_LEVEL_INT, &value);
+                    std::dynamic_pointer_cast<DWDisparitySensor>(sensor)->setDepthUnit(
                         utils::depthPrecisionLevelToUnit(static_cast<OBDepthPrecisionLevel>(value.intValue)));
                     propServer->setPropertyValueT<int>(OB_PROP_DEPTH_PRECISION_LEVEL_INT, value.intValue);
                 }

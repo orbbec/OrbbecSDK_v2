@@ -31,6 +31,10 @@ void OpenNIAlgParamManager::fetchParamFromDevice() {
                 groupIndex                   = OB_RAW_DATA_DUAL_CAMERA_PARAMS_0;
                 disparityParam_.minDisparity = 48.0f;
             }
+            if(pid == OB_DEVICE_DCW_PID || pid == OB_DEVICE_DW_PID || pid == OB_DEVICE_GEMINI_E_PID || pid == OB_DEVICE_GEMINI_E_LITE_PID) {
+                groupIndex                   = OB_RAW_DATA_DUAL_CAMERA_PARAMS_2;
+                disparityParam_.minDisparity = 48.0f;
+            }
 
             if(pid == OB_DEVICE_MAX_PRO_PID || pid == OB_DEVICE_GEMINI_UW_PID) {
                 groupIndex                   = OB_RAW_DATA_DUAL_CAMERA_PARAMS_2;
@@ -99,9 +103,9 @@ void OpenNIAlgParamManager::fetchParamFromDevice() {
             param.depthIntrinsic.height = 400;
             param.depthDistortion.k1    = content.HOST.soft_d2c.d_k[0];
             param.depthDistortion.k2    = content.HOST.soft_d2c.d_k[1];
-            param.depthDistortion.k3    = content.HOST.soft_d2c.d_k[2];
-            param.depthDistortion.p1    = content.HOST.soft_d2c.d_k[3];
-            param.depthDistortion.p2    = content.HOST.soft_d2c.d_k[4];
+            param.depthDistortion.p1    = content.HOST.soft_d2c.d_k[2];
+            param.depthDistortion.p2    = content.HOST.soft_d2c.d_k[3];
+            param.depthDistortion.k3    = content.HOST.soft_d2c.d_k[4];
             param.depthDistortion.model = OB_DISTORTION_BROWN_CONRADY;
 
             memcpy(&param.rgbIntrinsic, content.HOST.soft_d2c.c_intr_p, sizeof(content.HOST.soft_d2c.c_intr_p));
@@ -109,15 +113,106 @@ void OpenNIAlgParamManager::fetchParamFromDevice() {
             param.rgbIntrinsic.height = 480;
             param.rgbDistortion.k1    = content.HOST.soft_d2c.c_k[0];
             param.rgbDistortion.k2    = content.HOST.soft_d2c.c_k[1];
-            param.rgbDistortion.k3    = content.HOST.soft_d2c.c_k[2];
-            param.rgbDistortion.p1    = content.HOST.soft_d2c.c_k[3];
-            param.rgbDistortion.p2    = content.HOST.soft_d2c.c_k[4];
+            param.rgbDistortion.p1    = content.HOST.soft_d2c.c_k[2];
+            param.rgbDistortion.p2    = content.HOST.soft_d2c.c_k[3];
+            param.rgbDistortion.k3    = content.HOST.soft_d2c.c_k[4];
             param.rgbDistortion.model = OB_DISTORTION_BROWN_CONRADY;
             memcpy(&param.transform.rot, content.HOST.soft_d2c.d2c_r, sizeof(content.HOST.soft_d2c.d2c_r));
             memcpy(&param.transform.trans, content.HOST.soft_d2c.d2c_t, sizeof(content.HOST.soft_d2c.d2c_t));
             param.isMirrored = false;
 
             switch(pid) {
+            case OB_DEVICE_DCW_PID:
+            case OB_DEVICE_DW_PID:
+            case OB_DEVICE_GEMINI_E_PID:
+            case OB_DEVICE_GEMINI_E_LITE_PID: {
+                int16_t colorWidth  = 640;
+                int16_t colorHeight = 360;
+
+                float dIntrBase[4] = {};
+                dIntrBase[0]       = param.depthIntrinsic.fx * 1.25f;
+                dIntrBase[1]       = param.depthIntrinsic.fy * 1.25f;
+                dIntrBase[2]       = (param.depthIntrinsic.cx - 64) * 1.25f;
+                dIntrBase[3]       = (param.depthIntrinsic.cy - 8) * 1.25f;
+
+                struct CamParamCH {
+                    float    scaleFactor;
+                    uint16_t depthWidth;
+                    uint16_t depthHeight;
+                };
+                const CamParamCH camParamCHs[] = { { 1.6f, 1024, 768 }, { 0.8f, 512, 384 },  { 1.0f, 640, 480 },  { 0.5f, 320, 240 },
+                                                   { 0.25f, 160, 120 }, { 0.75f, 480, 360 }, { 0.375f, 240, 180 } };
+
+                for(const auto &camParamCH: camParamCHs) {
+                    OBCameraParam realParam = {};
+                    memcpy(&realParam, &param, sizeof(param));
+
+                    realParam.depthIntrinsic.fx = dIntrBase[0] * camParamCH.scaleFactor;
+                    realParam.depthIntrinsic.fy = dIntrBase[1] * camParamCH.scaleFactor;
+                    realParam.depthIntrinsic.cx = dIntrBase[2] * camParamCH.scaleFactor;
+                    realParam.depthIntrinsic.cy = dIntrBase[3] * camParamCH.scaleFactor;
+
+                    realParam.depthIntrinsic.width  = camParamCH.depthWidth;
+                    realParam.depthIntrinsic.height = camParamCH.depthHeight;
+                    realParam.rgbIntrinsic.width    = colorWidth;
+                    realParam.rgbIntrinsic.height   = colorHeight;
+                    calibrationCameraParamList_.push_back(realParam);
+                }
+
+                if(pid == OB_DEVICE_DCW_PID || pid == OB_DEVICE_GEMINI_E_PID) {
+                    {
+                        OBCameraParam realParam = {};
+                        memcpy(&realParam, &param, sizeof(param));
+
+                        realParam.depthIntrinsic.fx = realParam.rgbIntrinsic.fx;
+                        realParam.depthIntrinsic.fy = realParam.rgbIntrinsic.fy;
+                        realParam.depthIntrinsic.cx = realParam.rgbIntrinsic.cx;
+                        realParam.depthIntrinsic.cy = realParam.rgbIntrinsic.cy;
+
+                        realParam.depthIntrinsic.width  = 640;
+                        realParam.depthIntrinsic.height = 360;
+                        realParam.rgbIntrinsic.width    = colorWidth;
+                        realParam.rgbIntrinsic.height   = colorHeight;
+                        calibrationCameraParamList_.push_back(realParam);
+                    }
+
+                    {
+                        OBCameraParam realParam = {};
+                        memcpy(&realParam, &param, sizeof(param));
+
+                        realParam.depthIntrinsic.fx = realParam.rgbIntrinsic.fx * 0.5f;
+                        realParam.depthIntrinsic.fy = realParam.rgbIntrinsic.fy * 0.5f;
+                        realParam.depthIntrinsic.cx = realParam.rgbIntrinsic.cx * 0.5f;
+                        realParam.depthIntrinsic.cy = realParam.rgbIntrinsic.cy * 0.5f;
+                        realParam.rgbIntrinsic.fx   = realParam.rgbIntrinsic.fx * 0.5f;
+                        realParam.rgbIntrinsic.fy   = realParam.rgbIntrinsic.fy * 0.5f;
+                        realParam.rgbIntrinsic.cx   = realParam.rgbIntrinsic.cx * 0.5f;
+                        realParam.rgbIntrinsic.cy   = realParam.rgbIntrinsic.cy * 0.5f;
+
+                        realParam.depthIntrinsic.width  = 320;
+                        realParam.depthIntrinsic.height = 180;
+                        realParam.rgbIntrinsic.width    = 320;
+                        realParam.rgbIntrinsic.height   = 180;
+                        calibrationCameraParamList_.push_back(realParam);
+                    }
+                }
+
+                d2cProfileList_ = {
+                    { 640, 360, 1024, 768, ALIGN_D2C_SW, 0, { 1.0f, 0, 0, 0, 0 } },     { 640, 360, 512, 384, ALIGN_D2C_SW, 1, { 1.0f, 0, 0, 0, 0 } },
+                    { 640, 360, 640, 480, ALIGN_D2C_SW, 2, { 1.0f, 0, 0, 0, 0 } },      { 640, 360, 320, 240, ALIGN_D2C_SW, 3, { 1.0f, 0, 0, 0, 0 } },
+                    { 640, 360, 160, 120, ALIGN_D2C_SW, 4, { 1.0f, 0, 0, 0, 0 } },      { 640, 360, 480, 360, ALIGN_D2C_SW, 5, { 1.0f, 0, 0, 0, 0 } },
+                    { 640, 360, 240, 180, ALIGN_D2C_SW, 6, { 1.0f, 0, 0, 0, 0 } },      { 640, 480, 640, 480, ALIGN_UNSUPPORTED, 2, { 1.0f, 0, 0, 0, 0 } },
+                    { 320, 240, 320, 240, ALIGN_UNSUPPORTED, 3, { 1.0f, 0, 0, 0, 0 } },
+                };
+                if(pid == OB_DEVICE_DCW_PID || pid == OB_DEVICE_GEMINI_E_PID) {
+                    d2cProfileList_.push_back({ 640, 360, 640, 360, ALIGN_D2C_HW, 7, { 1.0f, 0, 0, 0, 0 } });
+                    d2cProfileList_.push_back({ 320, 180, 320, 180, ALIGN_D2C_HW, 8, { 1.0f, 0, 0, 0, 0 } });
+                }
+                d2cProfileList_.push_back({ 640, 360, 1280, 800, ALIGN_UNSUPPORTED, 0, { 1.0f, 0, 0, 0, 0 } });
+                d2cProfileList_.push_back({ 640, 360, 640, 400, ALIGN_UNSUPPORTED, 0, { 1.0f, 0, 0, 0, 0 } });
+                d2cProfileList_.push_back({ 640, 360, 320, 200, ALIGN_UNSUPPORTED, 0, { 1.0f, 0, 0, 0, 0 } });
+                d2cProfileList_.push_back({ 640, 360, 160, 100, ALIGN_UNSUPPORTED, 0, { 1.0f, 0, 0, 0, 0 } });
+            } break;
             case OB_DEVICE_MAX_PRO_PID:
             case OB_DEVICE_GEMINI_UW_PID: {
                 // 640x480 640x400

@@ -52,7 +52,7 @@ D2C (Depth to Color) is the transformation from the depth image coordinate syste
 ## Run Sample
 
 Press the Esc key in the window to exit the program.
-'T': Switch Align Mode.
+'T': Switch Align Mode. Switching to C2D is not supported when the color stream uses the MJPG format.
 'F': Toggle Synchronization.
 '+/-': Adjust Transparency
 

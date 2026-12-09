@@ -130,6 +130,13 @@ const std::vector<uint16_t> OpenniMonocularPids = {
     0x069d,  // Astra Pro2
 };
 
+const std::vector<uint16_t> OpenniDWPids = {
+    0x0659,  // Dabai DCW
+    0x065a,  // Dabai DW
+    0x065c,  // Gemini E
+    0x065d,  // Gemini E Lite
+};
+
 const std::vector<uint16_t> OpenniDW2Pids = {
     0x069f,  // Dabai DW2
     0x06a7,  // Gemini EW Lite

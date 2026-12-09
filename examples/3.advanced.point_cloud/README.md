@@ -34,14 +34,11 @@ Pipeline is a pipeline for processing data streams, providing multi-channel stre
 3. create Depth PointCloud
 
     ```cpp
-            // set to create depth point cloud format
-        auto alignedFrameset = align->process(frameset);
-
-        // set to create point cloud format
+        // set to create depth point cloud format
         pointCloud->setCreatePointFormat(OB_FORMAT_POINT);
 
-        // process the frameset to generate point cloud frame (pass into a single depth frame to process is also valid)
-        std::shared_ptr<ob::Frame> frame = pointCloud->process(alignedFrameset);
+        // generate the point cloud from the depth frame directly, no color frame and alignment are required
+        std::shared_ptr<ob::Frame> frame = pointCloud->process(frameset->getDepthFrame());
     ```
 
 ## Run Sample
@@ -50,6 +47,8 @@ Press R or r to create RGBD PointCloud and save to ply file!
 Press D or d to create Depth PointCloud and save to ply file!
 
 Press ESC to exit!
+
+Note: This sample requires a device with a depth sensor. RGBD PointCloud (R/M keys) also requires a color sensor; on devices without a color sensor, only Depth PointCloud is available.
 
 ### Result
 

@@ -65,7 +65,8 @@ void OpenNIDeviceBase::initSensorList() {
         return portInfo->portType == SOURCE_PORT_USB_UVC && std::dynamic_pointer_cast<const USBSourcePortInfo>(portInfo)->infIndex == INTERFACE_IR;
     });
 
-    if(irPortInfoIter != sourcePortInfoList.end()) {
+    if(deviceInfo_->pid_ != OB_DEVICE_DCW_PID && deviceInfo_->pid_ != OB_DEVICE_DW_PID && deviceInfo_->pid_ != OB_DEVICE_GEMINI_E_PID
+       && deviceInfo_->pid_ != OB_DEVICE_GEMINI_E_LITE_PID && irPortInfoIter != sourcePortInfoList.end()) {
         auto irPortInfo = *irPortInfoIter;
         registerComponent(
             OB_DEV_COMPONENT_IR_SENSOR,
@@ -133,8 +134,7 @@ void OpenNIDeviceBase::initProperties() {
     propertyServer->registerProperty(OB_PROP_DEPTH_SOFT_FILTER_BOOL, "rw", "rw", privatePropertyAccessor);
     propertyServer->registerProperty(OB_PROP_DEPTH_MAX_DIFF_INT, "rw", "rw", privatePropertyAccessor);
     propertyServer->registerProperty(OB_PROP_DEPTH_MAX_SPECKLE_SIZE_INT, "rw", "rw", privatePropertyAccessor);
-    if(deviceInfo_->pid_ == OB_DEVICE_MAX_PRO_PID || deviceInfo_->pid_ == OB_DEVICE_GEMINI_UW_PID
-       || deviceInfo_->pid_ == OB_DEVICE_DABAI_MAX_PID) {
+    if(deviceInfo_->pid_ == OB_DEVICE_MAX_PRO_PID || deviceInfo_->pid_ == OB_DEVICE_GEMINI_UW_PID || deviceInfo_->pid_ == OB_DEVICE_DABAI_MAX_PID) {
         propertyServer->registerProperty(OB_PROP_DEPTH_OUTLIERS_FILTER_BOOL, "rw", "rw", privatePropertyAccessor);
         propertyServer->registerProperty(OB_PROP_DEPTH_OUTLIERS_FILTER_SEARCH_MODE_INT, "rw", "rw", privatePropertyAccessor);
     }

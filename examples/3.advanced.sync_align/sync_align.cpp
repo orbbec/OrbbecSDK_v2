@@ -29,6 +29,18 @@ void handleKeyPress(ob_smpl::CVWindow &win, std::shared_ptr<ob::Pipeline> pipe, 
         win.addLog("Sync: " + std::string(sync ? "On" : "Off"));
     }
     else if(key == 't' || key == 'T') {
+        // C2D does not support MJPG color stream, skip switching to keep D2C mode
+        if(align_mode == 0) {
+            auto profiles = pipe->getConfig()->getEnabledStreamProfileList();
+            for(uint32_t i = 0; i < profiles->getCount(); i++) {
+                auto profile = profiles->getProfile(i);
+                if(profile->getType() == OB_STREAM_COLOR && profile->getFormat() == OB_FORMAT_MJPG) {
+                    win.addLog("C2D does not support MJPG color stream, keep D2C mode!");
+                    return;
+                }
+            }
+        }
+
         // Press the T key to switch align mode
         align_mode = (align_mode + 1) % 2;
         win.addLog("Align Mode: " + std::string(align_mode == 0 ? "Depth to Color" : "Color to Depth"));
@@ -36,18 +48,36 @@ void handleKeyPress(ob_smpl::CVWindow &win, std::shared_ptr<ob::Pipeline> pipe, 
 }
 
 int main(void) try {
+    // Create a pipeline with default device to manage stream
+    auto pipe = std::make_shared<ob::Pipeline>();
+
     // Configure which streams to enable or disable for the Pipeline by creating a Config
     auto config = std::make_shared<ob::Config>();
 
-    // enable depth and color streams with specified format
+    // enable color stream with RGB format if supported, otherwise fall back to the default format; MJPG is not supported by most filters
+    try {
+        auto colorProfileList   = pipe->getStreamProfileList(OB_SENSOR_COLOR);
+        bool rgbFormatSupported = false;
+        for(uint32_t i = 0; i < colorProfileList->getCount(); i++) {
+            if(colorProfileList->getProfile(i)->format() == OB_FORMAT_RGB) {
+                rgbFormatSupported = true;
+                break;
+            }
+        }
+        config->enableVideoStream(OB_STREAM_COLOR, OB_WIDTH_ANY, OB_HEIGHT_ANY, OB_FPS_ANY, rgbFormatSupported ? OB_FORMAT_RGB : OB_FORMAT_ANY);
+    }
+    catch(ob::Error &) {
+        std::cerr << "This sample requires a device with a color sensor." << std::endl;
+        std::cout << "\nPress any key to exit.";
+        ob_smpl::waitForKeyPressed();
+        exit(EXIT_FAILURE);
+    }
+
+    // enable depth stream with default format
     config->enableVideoStream(OB_STREAM_DEPTH, OB_WIDTH_ANY, OB_HEIGHT_ANY, OB_FPS_ANY, OB_FORMAT_ANY);
-    config->enableVideoStream(OB_STREAM_COLOR, OB_WIDTH_ANY, OB_HEIGHT_ANY, OB_FPS_ANY, OB_FORMAT_RGB);
 
     // set the frame aggregate output mode to ensure all types of frames are included in the output frameset
     config->setFrameAggregateOutputMode(OB_FRAME_AGGREGATE_OUTPUT_ALL_TYPE_FRAME_REQUIRE);
-
-    // Create a pipeline with default device to manage stream
-    auto pipe = std::make_shared<ob::Pipeline>();
 
     // Start the pipeline with config
     pipe->start(config);

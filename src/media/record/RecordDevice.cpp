@@ -129,6 +129,16 @@ void RecordDevice::writeVersionProperty() {
     writer_->writeProperty(versionPropertyId_, data.data(), static_cast<uint32_t>(data.size()));
 }
 
+// Depth frames of the DW/DW2 series and IR frames of the DW series are recorded after the frame processor,
+// so the frame transform and the software depth filter are already applied to the recorded pixels.
+static bool isDepthRecordedAfterProcessing(uint16_t vid, uint16_t pid) {
+    return isDeviceInOrbbecSeries(OpenniDWPids, vid, pid) || isDeviceInOrbbecSeries(OpenniDW2Pids, vid, pid);
+}
+
+static bool isIRRecordedAfterProcessing(uint16_t vid, uint16_t pid) {
+    return isDeviceInOrbbecSeries(OpenniDWPids, vid, pid);
+}
+
 void RecordDevice::writeFilterProperty() {
     auto devInfo = device_->getInfo();
     auto vid     = devInfo->vid_;
@@ -138,7 +148,13 @@ void RecordDevice::writeFilterProperty() {
         // filter property
         writePropertyT<bool>(OB_PROP_DISPARITY_TO_DEPTH_BOOL);
         writePropertyT<bool>(OB_PROP_SDK_DISPARITY_TO_DEPTH_BOOL);
-        writePropertyT<bool>(OB_PROP_DEPTH_NOISE_REMOVAL_FILTER_BOOL);
+        if(isDepthRecordedAfterProcessing(vid, pid)) {
+            // the filter is already applied to the recorded depth frames, record it as disabled to avoid filtering twice on playback
+            writePropertyT<bool>(OB_PROP_DEPTH_NOISE_REMOVAL_FILTER_BOOL, false);
+        }
+        else {
+            writePropertyT<bool>(OB_PROP_DEPTH_NOISE_REMOVAL_FILTER_BOOL);
+        }
         writePropertyT<int>(OB_PROP_DEPTH_NOISE_REMOVAL_FILTER_MAX_SPECKLE_SIZE_INT);
         writePropertyT<int>(OB_PROP_DEPTH_NOISE_REMOVAL_FILTER_MAX_DIFF_INT);
     }
@@ -156,6 +172,10 @@ void RecordDevice::writeFilterProperty() {
 }
 
 void RecordDevice::writeFrameGeometryProperty() {
+    auto devInfo = device_->getInfo();
+    auto vid     = devInfo->vid_;
+    auto pid     = devInfo->pid_;
+
     writePropertyT<bool>(OB_PROP_COLOR_FLIP_BOOL);
     writePropertyT<bool>(OB_PROP_COLOR_MIRROR_BOOL);
     writePropertyT<int>(OB_PROP_COLOR_ROTATE_INT);
@@ -168,13 +188,28 @@ void RecordDevice::writeFrameGeometryProperty() {
     writePropertyT<bool>(OB_PROP_COLOR_RIGHT_MIRROR_BOOL);
     writePropertyT<int>(OB_PROP_COLOR_RIGHT_ROTATE_INT);
 
-    writePropertyT<bool>(OB_PROP_DEPTH_FLIP_BOOL);
-    writePropertyT<bool>(OB_PROP_DEPTH_MIRROR_BOOL);
-    writePropertyT<int>(OB_PROP_DEPTH_ROTATE_INT);
+    // the transform is already applied to the recorded frames, record it as identity so that playback does not apply it again
+    if(isDepthRecordedAfterProcessing(vid, pid)) {
+        writePropertyT<bool>(OB_PROP_DEPTH_FLIP_BOOL, false);
+        writePropertyT<bool>(OB_PROP_DEPTH_MIRROR_BOOL, false);
+        writePropertyT<int>(OB_PROP_DEPTH_ROTATE_INT, 0);
+    }
+    else {
+        writePropertyT<bool>(OB_PROP_DEPTH_FLIP_BOOL);
+        writePropertyT<bool>(OB_PROP_DEPTH_MIRROR_BOOL);
+        writePropertyT<int>(OB_PROP_DEPTH_ROTATE_INT);
+    }
 
-    writePropertyT<bool>(OB_PROP_IR_FLIP_BOOL);
-    writePropertyT<bool>(OB_PROP_IR_MIRROR_BOOL);
-    writePropertyT<int>(OB_PROP_IR_ROTATE_INT);
+    if(isIRRecordedAfterProcessing(vid, pid)) {
+        writePropertyT<bool>(OB_PROP_IR_FLIP_BOOL, false);
+        writePropertyT<bool>(OB_PROP_IR_MIRROR_BOOL, false);
+        writePropertyT<int>(OB_PROP_IR_ROTATE_INT, 0);
+    }
+    else {
+        writePropertyT<bool>(OB_PROP_IR_FLIP_BOOL);
+        writePropertyT<bool>(OB_PROP_IR_MIRROR_BOOL);
+        writePropertyT<int>(OB_PROP_IR_ROTATE_INT);
+    }
 
     writePropertyT<bool>(OB_PROP_IR_RIGHT_FLIP_BOOL);
     writePropertyT<bool>(OB_PROP_IR_RIGHT_MIRROR_BOOL);
@@ -339,7 +374,8 @@ void RecordDevice::writeOpenNIDepthProcessorParams() {
     auto vid     = devInfo->vid_;
     auto pid     = devInfo->pid_;
     if(vid == ORBBEC_DEVICE_VID) {
-        if(isDeviceInOrbbecSeries(OpenniDW2Pids, vid, pid) || isDeviceInOrbbecSeries(OpenniMaxPids, vid, pid)) {
+        if(isDeviceInOrbbecSeries(OpenniDW2Pids, vid, pid) || isDeviceInOrbbecSeries(OpenniMaxPids, vid, pid)
+           || isDeviceInOrbbecSeries(OpenniDWPids, vid, pid)) {
             OpenNIFrameProcessParam processParam = std::dynamic_pointer_cast<OpenNIDeviceBase>(device_)->getFrameProcessParam();
             writer_->writeProperty(OB_OPENNI_DEPTH_PROCESSOR_PARAM, reinterpret_cast<uint8_t *>(&processParam), sizeof(OpenNIFrameProcessParam));
         }

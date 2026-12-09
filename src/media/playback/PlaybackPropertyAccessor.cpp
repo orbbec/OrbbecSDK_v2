@@ -12,6 +12,7 @@
 #include "component/property/CommonPropertyAccessors.hpp"
 #include "gemini2/G2PropertyAccessors.hpp"
 #include "astra2/Astra2PropertyAccessors.hpp"
+#include "openni/OpenNIPropertyAccessors.hpp"
 namespace libobsensor {
 
 #pragma pack(1)
@@ -257,6 +258,9 @@ PlaybackFrameTransformPropertyAccessor::PlaybackFrameTransformPropertyAccessor(c
         }
         else if(std::find(G305DevPids.begin(), G305DevPids.end(), pid) != G305DevPids.end()) {
             accessor_ = std::make_shared<StereoFrameTransformPropertyAccessor>(owner_);  // Gemini305
+        }
+        else if(std::find(OpenNIDevPids.begin(), OpenNIDevPids.end(), pid) != OpenNIDevPids.end()) {
+            accessor_ = std::make_shared<OpenNIFrameTransformPropertyAccessor>(owner_);  // OpenNI
         }
     }
     else {

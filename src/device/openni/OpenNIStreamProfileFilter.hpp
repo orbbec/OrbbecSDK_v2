@@ -21,5 +21,6 @@ private:
 private:
     std::vector<OBEffectiveStreamProfile> colorEffectiveStreamProfiles_;
     std::vector<OBEffectiveStreamProfile> depthEffectiveStreamProfiles_;
+    std::vector<OBEffectiveStreamProfile> irEffectiveStreamProfiles_;
 };
 }  // namespace libobsensor

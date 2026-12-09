@@ -8,6 +8,7 @@
 #include "DaBaiDevice.hpp"
 #include "MaxDevice.hpp"
 #include "DW2Device.hpp"
+#include "DWDevice.hpp"
 #include "AstraMiniDevice.hpp"
 #include "exception/ObException.hpp"
 #include "SourcePortInfo.hpp"
@@ -78,6 +79,9 @@ std::shared_ptr<IDevice> OpenNIDeviceInfo::createDevice(OBDeviceAccessMode acces
 
     if(pid_ == OB_DEVICE_DABAI_DW2_PID || pid_ == OB_DEVICE_DABAI_DCW2_PID || pid_ == OB_DEVICE_GEMINI_EW_PID || pid_ == OB_DEVICE_GEMINI_EW_LITE_PID) {
         return std::make_shared<DW2Device>(shared_from_this());
+    }
+    if(pid_ == OB_DEVICE_DCW_PID || pid_ == OB_DEVICE_DW_PID || pid_ == OB_DEVICE_GEMINI_E_PID || pid_ == OB_DEVICE_GEMINI_E_LITE_PID) {
+        return std::make_shared<DWDevice>(shared_from_this());
     }
 
     return std::make_shared<OpenNIDeviceBase>(shared_from_this());
