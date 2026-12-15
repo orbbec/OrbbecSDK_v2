@@ -144,6 +144,10 @@ const std::vector<uint16_t> OpenniDW2Pids = {
     0x06a6,  // Gemini EW
 };
 
+static inline bool isOpenNIDWSeries(uint32_t vid, uint32_t pid) {
+    return isDeviceInOrbbecSeries(OpenniDWPids, vid, pid) || isDeviceInOrbbecSeries(OpenniDW2Pids, vid, pid);
+}
+
 const std::vector<uint16_t> OpenniMaxPids = {
     0x069a,  // Dabai Max
     0x069e,  // Dabai Max Pro

@@ -10,12 +10,12 @@
 
 namespace libobsensor {
 
-class PlaybackDeviceParamManager : public IAlgParamManager,public IDisparityAlgParamManager, public DeviceComponentBase {
+class PlaybackDeviceParamManager : public IAlgParamManager, public IDisparityAlgParamManager, public DeviceComponentBase {
 public:
     PlaybackDeviceParamManager(IDevice *owner, std::shared_ptr<PlaybackDevicePort> port);
     virtual ~PlaybackDeviceParamManager() noexcept override = default;
 
-    virtual void bindStreamProfileParams(std::vector<std::shared_ptr<const StreamProfile>> streamProfileList) override;
+    virtual void                              bindStreamProfileParams(std::vector<std::shared_ptr<const StreamProfile>> streamProfileList) override;
     virtual const std::vector<OBD2CProfile>  &getD2CProfileList() const override;
     virtual const std::vector<OBCameraParam> &getCalibrationCameraParamList() const override;
     virtual const OBIMUCalibrateParams       &getIMUCalibrationParam() const override;
@@ -26,6 +26,9 @@ public:
     // pre-processing, in which case Pipeline::checkHardwareD2CConfig() skips setPreProcessParam()
     // and behavior is the same as before this fix (backward compatible with old recordings).
     virtual bool getPreProcessParam(uint16_t colorWidth, uint16_t colorHeight, OBD2CPreProcessParam &param) const override;
+
+    bool hasRecordedOpenNIDepth() const override;
+    bool hasRecordedHardwareD2C() const override;
 
     virtual const OBDisparityParam &getDisparityParam() const override;
 

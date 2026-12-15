@@ -6,6 +6,7 @@
 #include "IProperty.hpp"
 #include "IDevice.hpp"
 
+#include <functional>
 #include <memory>
 
 namespace libobsensor {
@@ -13,7 +14,7 @@ namespace libobsensor {
 // Refuses OB_PROP_DEPTH_ALIGN_HARDWARE_BOOL writes while any video sensor stream is active.
 class HardwareD2CPropertyAccessor : public IBasicPropertyAccessor {
 public:
-    HardwareD2CPropertyAccessor(IDevice *owner, std::shared_ptr<IBasicPropertyAccessor> delegate);
+    HardwareD2CPropertyAccessor(IDevice *owner, std::shared_ptr<IBasicPropertyAccessor> delegate, std::function<DeviceComponentLock()> acquireWriteLock = {});
     virtual ~HardwareD2CPropertyAccessor() noexcept override = default;
 
     virtual void setPropertyValue(uint32_t propertyId, const OBPropertyValue &value) override;
@@ -23,6 +24,7 @@ public:
 private:
     IDevice                                *owner_;
     std::shared_ptr<IBasicPropertyAccessor> delegate_;
+    std::function<DeviceComponentLock()>    acquireWriteLock_;
 };
 
 }  // namespace libobsensor

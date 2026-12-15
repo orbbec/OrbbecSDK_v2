@@ -22,6 +22,13 @@ public:
     virtual const std::vector<OBCameraParam> &getCalibrationCameraParamList() const = 0;
     virtual const OBIMUCalibrateParams       &getIMUCalibrationParam() const        = 0;
 
+    virtual bool hasRecordedOpenNIDepth() const {
+        return false;
+    }
+    virtual bool hasRecordedHardwareD2C() const {
+        return false;
+    }
+
     virtual bool getPreProcessParam(uint16_t colorWidth, uint16_t colorHeight, OBD2CPreProcessParam &param) const {
         (void)colorWidth;
         (void)colorHeight;

@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 #include "DWDisparitySensor.hpp"
+#include <algorithm>
 #include "stream/StreamProfileFactory.hpp"
 #include "stream/StreamIntrinsicsManager.hpp"
 #include "stream/StreamExtrinsicsManager.hpp"
@@ -12,6 +13,7 @@
 #include "frame/Frame.hpp"
 #include "IProperty.hpp"
 #include "OpenNIAlgParamManager.hpp"
+#include "utils/PublicTypeHelper.hpp"
 
 #include <cstring>
 
@@ -26,24 +28,37 @@ static constexpr uint32_t DEPTH_REAL_WIDTH_160  = 160;
 static constexpr uint32_t DEPTH_REAL_HEIGHT_100 = 100;
 
 DWDisparitySensor::DWDisparitySensor(IDevice *owner, OBSensorType sensorType, const std::shared_ptr<ISourcePort> &backend)
-    : OpenNIDisparitySensor(owner, sensorType, backend) {}
+    : OpenNIDisparitySensor(owner, sensorType, backend), stageCallback_(std::make_shared<OpenNIStageCallback>()) {}
 
 DWDisparitySensor::~DWDisparitySensor() noexcept {}
 
 void DWDisparitySensor::start(std::shared_ptr<const StreamProfile> sp, FrameCallback callback) {
-    std::shared_ptr<const StreamProfile> playStreamProfile = sp;
-
-    auto inVsp = sp->as<const VideoStreamProfile>();
-    for(const auto &entry: profileVirtualRealMap_) {
-        auto virtualVsp = entry.first->as<const VideoStreamProfile>();
-        if(virtualVsp->getWidth() == inVsp->getWidth() && virtualVsp->getHeight() == inVsp->getHeight() && virtualVsp->getFps() == inVsp->getFps()
-           && virtualVsp->getFormat() == inVsp->getFormat()) {
-            playStreamProfile = entry.second;
-            break;
-        }
+    if(getOwner()->isPlaybackDevice()) {
+        VideoSensor::start(sp, callback);
+        return;
+    }
+    if(isStreamActivated() && activatedStreamProfile_) {
+        THROW_WRONG_API_CALL_SEQUENCE_EXCEPTION("Stop the OpenNI stream before changing its profile");
     }
 
-    if(!getOwner()->isPlaybackDevice()) {
+    auto inVsp   = sp->as<const VideoStreamProfile>();
+    auto profile = std::find_if(streamProfileList_.begin(), streamProfileList_.end(),
+                                [&](const std::shared_ptr<const StreamProfile> &entry) { return *entry->as<const VideoStreamProfile>() == *inVsp; });
+    if(profile == streamProfileList_.end()) {
+        THROW_INVALID_PARAM_EXCEPTION("Invalid OpenNI stream profile");
+    }
+    sp = *profile;
+
+    auto mapping           = profileVirtualRealMap_.find(sp);
+    auto playStreamProfile = mapping != profileVirtualRealMap_.end() ? mapping->second : sp;
+    if(!playStreamProfile) {
+        THROW_INVALID_PARAM_EXCEPTION("No capture profile for the requested OpenNI resolution");
+    }
+
+    auto       processor          = getOwner()->getComponentT<DepthFrameProcessor>(OB_DEV_COMPONENT_DEPTH_FRAME_PROCESSOR).get();
+    const auto virtualProfile     = sp->as<const VideoStreamProfile>();
+    const auto hardwareD2CEnabled = processor->validateOpenNIHardwareD2C(*virtualProfile);
+    {
         bool                    foundProcessParam = false;
         OpenNIFrameProcessParam processParam      = { 1, 0, 0, 0, 0, 0, 0 };
         currentProcessParam_                      = { 1, 0, 0, 0, 0, 0, 0 };
@@ -59,7 +74,6 @@ void DWDisparitySensor::start(std::shared_ptr<const StreamProfile> sp, FrameCall
             }
         }
 
-        auto        processor        = getOwner()->getComponentT<FrameProcessor>(OB_DEV_COMPONENT_DEPTH_FRAME_PROCESSOR);
         std::string configSchemaName = "DisparityTransform#3";
         double      configValue      = static_cast<double>(processParam.dstWidth);
         processor->setConfigValue(configSchemaName, configValue);
@@ -91,51 +105,56 @@ void DWDisparitySensor::start(std::shared_ptr<const StreamProfile> sp, FrameCall
         currentProcessParam_ = processParam;
     }
 
-    std::shared_ptr<const StreamProfile> outputProfile;
-    if(playStreamProfile != sp) {
-        auto derivedVsp = std::make_shared<DisparityBasedStreamProfile>(inVsp->getOwner(), OB_STREAM_DEPTH, OB_FORMAT_Y16, inVsp->getWidth(),
-                                                                        inVsp->getHeight(), inVsp->getFps());
-        derivedVsp->setDecimationConfig(inVsp->getDecimationConfig());
-        auto intrinsicsMgr = StreamIntrinsicsManager::getInstance();
-        if(intrinsicsMgr->containsVideoStreamIntrinsics(sp)) {
-            derivedVsp->bindIntrinsic(intrinsicsMgr->getVideoStreamIntrinsics(sp));
+    auto outputProfile = playStreamProfile != sp ? sp->clone(OB_FORMAT_Y16) : nullptr;
+    setDepthRecordingConfig(*processor, hardwareD2CEnabled);
+    stageCallback_->configure(outputProfile, hardwareD2CEnabled);
+    auto stageCallback = stageCallback_;
+    processor->setStageCallback([stageCallback](const std::shared_ptr<Frame> &frame, FrameProcessorStage stage, bool hardwareD2CApplied) {
+        return stageCallback->process(frame, stage, hardwareD2CApplied);
+    });
+    requestedProfile_ = sp;
+    try {
+        auto propertyServer = getOwner()->getPropertyServer();
+        if(propertyServer->isPropertySupported(OB_STRUCT_DEPTH_STREAM_PROFILE, PROP_OP_WRITE, PROP_ACCESS_INTERNAL)) {
+            OBInternalVideoStreamProfile firmwareProfile{};
+            firmwareProfile.sensorType   = OB_SENSOR_DEPTH;
+            firmwareProfile.width        = virtualProfile->getWidth();
+            firmwareProfile.height       = virtualProfile->getHeight();
+            firmwareProfile.fps          = virtualProfile->getFps();
+            firmwareProfile.formatFourcc = utils::obFormatToUvcFourcc(virtualProfile->getFormat());
+            firmwareProfile.port         = 0;  // USB stream
+            propertyServer->setStructureDataT(OB_STRUCT_DEPTH_STREAM_PROFILE, firmwareProfile);
         }
-        if(intrinsicsMgr->containsVideoStreamDistortion(sp)) {
-            derivedVsp->bindDistortion(intrinsicsMgr->getVideoStreamDistortion(sp));
-        }
-        if(intrinsicsMgr->containsDisparityBasedStreamDisparityParam(sp)) {
-            derivedVsp->bindDisparityParam(intrinsicsMgr->getDisparityBasedStreamDisparityParam(sp));
-        }
-        StreamExtrinsicsManager::getInstance()->registerSameExtrinsics(derivedVsp, sp);
-        outputProfile = derivedVsp;
+        VideoSensor::start(playStreamProfile, callback);
     }
-
-    std::shared_ptr<OpenNIVirtualProfileAdapter> profileAdapter;
-    if(outputProfile) {
-        profileAdapter = std::make_shared<OpenNIVirtualProfileAdapter>(playStreamProfile, outputProfile);
+    catch(...) {
+        processor->clearStageCallback();
+        requestedProfile_.reset();
+        throw;
     }
+}
 
-    FrameCallback wrappedCallback = [profileAdapter, callback, this](std::shared_ptr<const Frame> frame) {
-        if(profileAdapter) {
-            profileAdapter->applyToFrame(frame);
+void DWDisparitySensor::stop() {
+    VideoSensor::stop();
+    if(!getOwner()->isPlaybackDevice()) {
+        auto processor = getOwner()->getComponentT<FrameProcessor>(OB_DEV_COMPONENT_DEPTH_FRAME_PROCESSOR, false);
+        if(processor) {
+            processor->clearStageCallback();
         }
+    }
+    requestedProfile_.reset();
+}
 
-        FrameCallback recordingCallback;
-        {
-            std::lock_guard<std::mutex> lock(processedFrameRecordingCallbackMutex_);
-            recordingCallback = processedFrameRecordingCallback_;
-        }
-        if(recordingCallback) {
-            recordingCallback(frame);
-        }
-        callback(frame);
-    };
-    VideoSensor::start(playStreamProfile, wrappedCallback);
+std::shared_ptr<const StreamProfile> DWDisparitySensor::getRestartStreamProfile() const {
+    return requestedProfile_ ? requestedProfile_ : SensorBase::getRestartStreamProfile();
 }
 
 void DWDisparitySensor::setFrameRecordingCallback(FrameCallback callback) {
-    std::lock_guard<std::mutex> lock(processedFrameRecordingCallbackMutex_);
-    processedFrameRecordingCallback_ = std::move(callback);
+    if(getOwner()->isPlaybackDevice()) {
+        VideoSensor::setFrameRecordingCallback(std::move(callback));
+        return;
+    }
+    stageCallback_->setRecordingCallback(std::move(callback));
 }
 
 void DWDisparitySensor::initProfileProcessParam() {
@@ -223,6 +242,7 @@ void DWDisparitySensor::initProfileProcessParam() {
         profileProcessParamMap_[streamProfile] = processParam;
 
         if(realWidth != 0) {
+            profileVirtualRealMap_[streamProfile] = nullptr;
             for(const auto &realStreamProfile: realProfileList) {
                 auto realVsp = realStreamProfile->as<const VideoStreamProfile>();
                 if(realVsp->getWidth() == realWidth && realVsp->getHeight() == realHeight && realVsp->getFps() == vsp->getFps()

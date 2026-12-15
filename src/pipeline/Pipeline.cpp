@@ -22,6 +22,13 @@ namespace libobsensor {
 
 #define GetCurrentSN() device_->getSn()
 
+namespace {
+bool isOpenNIHardwareD2CDevice(const IDevice &device) {
+    const auto info = device.getInfo();
+    return !device.isPlaybackDevice() && isOpenNIDWSeries(info->vid_, info->pid_);
+}
+}  // namespace
+
 Pipeline::Pipeline(std::shared_ptr<IDevice> dev) : device_(dev), config_(nullptr), streamState_(STREAM_STATE_STOPPED), pipelineCallback_(nullptr) {
     LOG_DEBUG("Pipeline init ...");
     auto sensorTypeList = device_->getSensorTypeList();
@@ -66,12 +73,31 @@ Pipeline::~Pipeline() noexcept {
 }
 
 void Pipeline::applyConfig(std::shared_ptr<const Config> cfg) {
+    const bool openNI = isOpenNIHardwareD2CDevice(*device_);
+    // A config applied while stopped may already have enabled hardware D2C.
+    if(openNI && config_ && config_->getAlignMode() == ALIGN_D2C_HW_MODE) {
+        enableHardwareD2C(false);
+        config_.reset();
+    }
     if(!cfg) {
         loadDefaultConfig();
-        return;
+        if(!openNI) {
+            return;
+        }
     }
-    config_ = checkAndSetConfig(cfg);
-    checkHardwareD2CConfig();
+    else {
+        config_ = checkAndSetConfig(cfg);
+    }
+    try {
+        checkHardwareD2CConfig();
+    }
+    catch(...) {
+        if(openNI) {
+            TRY_EXECUTE(enableHardwareD2C(false));
+            config_.reset();
+        }
+        throw;
+    }
 }
 
 void Pipeline::switchConfig(std::shared_ptr<const Config> cfg) {
@@ -86,6 +112,23 @@ void Pipeline::switchConfig(std::shared_ptr<const Config> cfg) {
 
     bool restartRequired = streamState_ == STREAM_STATE_STREAMING || streamState_ == STREAM_STATE_STARTING;
     if(restartRequired) {
+        const auto changesOpenNIHardwareD2C =
+            isOpenNIHardwareD2CDevice(*device_) && ((config_ && config_->getAlignMode() == ALIGN_D2C_HW_MODE) || cfg->getAlignMode() == ALIGN_D2C_HW_MODE);
+        if(changesOpenNIHardwareD2C) {
+            // Leave the pipeline stopped with hardware D2C disabled if the new profiles are rejected.
+            auto callback = pipelineCallback_;
+            stop();
+            pipelineCallback_ = std::move(callback);
+            config_.reset();
+            try {
+                start(cfg);
+            }
+            catch(...) {
+                pipelineCallback_ = nullptr;
+                throw;
+            }
+            return;
+        }
         stopStream();
         std::unique_lock<std::mutex> lk(streamMutex_);
         start(cfg);
@@ -431,6 +474,21 @@ StreamProfileList Pipeline::getD2CDepthProfileList(std::shared_ptr<const StreamP
     if(alignMode == ALIGN_DISABLE) {
         return depthProfiles;
     }
+    if(algParamManager->hasRecordedOpenNIDepth()) {
+        if(alignMode == ALIGN_D2C_HW_MODE && algParamManager->hasRecordedHardwareD2C()) {
+            auto        colorSensor      = device_->getSensor(OB_SENSOR_COLOR);
+            const auto &recordedProfiles = colorSensor->getStreamProfileList();
+            if(std::any_of(recordedProfiles.begin(), recordedProfiles.end(), [&](const std::shared_ptr<const StreamProfile> &profile) {
+                   return *profile->as<const VideoStreamProfile>() == *colorVideoStreamProfile;
+               })) {
+                return depthProfiles;
+            }
+            return {};
+        }
+        if(alignMode == ALIGN_D2C_HW_MODE || algParamManager->hasRecordedHardwareD2C()) {
+            return {};
+        }
+    }
 
     for(const auto &sp: d2cProfileList) {
         if(colorVideoStreamProfile->getWidth() == sp.colorWidth && colorVideoStreamProfile->getHeight() == sp.colorHeight) {
@@ -620,6 +678,30 @@ void Pipeline::disableFrameSync() {
 }
 
 void Pipeline::checkHardwareD2CConfig() {
+    if(device_->isPlaybackDevice()) {
+        auto params = device_->getComponentT<IAlgParamManager>(OB_DEV_COMPONENT_ALG_PARAM_MANAGER, false);
+        if(params && params->hasRecordedOpenNIDepth()) {
+            const auto mode = config_->getAlignMode();
+            if(mode == ALIGN_D2C_SW_MODE && params->hasRecordedHardwareD2C()) {
+                THROW_INVALID_PARAM_EXCEPTION("The recorded depth is already aligned and cannot be aligned again");
+            }
+            if(mode == ALIGN_D2C_HW_MODE) {
+                auto color = config_->getEnabledStreamProfile(OB_STREAM_COLOR);
+                auto depth = config_->getEnabledStreamProfile(OB_STREAM_DEPTH);
+                if(!params->hasRecordedHardwareD2C() || !depth || !color) {
+                    THROW_INVALID_PARAM_EXCEPTION("Hardware D2C playback requires a recording with aligned Depth and its Color stream");
+                }
+                if(config_->getDepthScaleAfterAlignRequire()) {
+                    auto colorVideo = color->as<const VideoStreamProfile>();
+                    auto depthVideo = depth->as<const VideoStreamProfile>();
+                    if(depthVideo->getWidth() != colorVideo->getWidth() || depthVideo->getHeight() != colorVideo->getHeight()) {
+                        THROW_INVALID_PARAM_EXCEPTION("The recorded aligned Depth has a different size from the requested Color output");
+                    }
+                }
+            }
+            return;
+        }
+    }
     auto frameProcessor      = device_->getComponentT<FrameProcessor>(OB_DEV_COMPONENT_DEPTH_FRAME_PROCESSOR, false);
     auto depthFrameProcessor = std::dynamic_pointer_cast<DepthFrameProcessor>(frameProcessor.get());
     if(!depthFrameProcessor) {
@@ -639,6 +721,9 @@ void Pipeline::checkHardwareD2CConfig() {
     auto algParamManager = device_->getComponentT<IAlgParamManager>(OB_DEV_COMPONENT_ALG_PARAM_MANAGER, false);
     auto colorProfile    = config_->getEnabledStreamProfile(OB_STREAM_COLOR);
     auto depthProfile    = config_->getEnabledStreamProfile(OB_STREAM_DEPTH);
+    if(depthFrameProcessor->usesOpenNIHardwareD2C() && (!algParamManager || !colorProfile || !depthProfile)) {
+        THROW_INVALID_PARAM_EXCEPTION("OpenNI hardware D2C requires matching Depth and Color streams and their calibration");
+    }
     if(algParamManager && colorProfile && depthProfile) {
         auto colorVideoStreamProfile = colorProfile->as<VideoStreamProfile>();
         auto depthVideoStreamProfile = depthProfile->as<VideoStreamProfile>();
@@ -658,12 +743,18 @@ void Pipeline::checkHardwareD2CConfig() {
 }
 
 void Pipeline::enableHardwareD2C(bool enable) {
+    if(device_->isPlaybackDevice()) {
+        auto params = device_->getComponentT<IAlgParamManager>(OB_DEV_COMPONENT_ALG_PARAM_MANAGER, false);
+        if(params && params->hasRecordedOpenNIDepth()) {
+            return;
+        }
+    }
     auto frameProcessor      = device_->getComponentT<FrameProcessor>(OB_DEV_COMPONENT_DEPTH_FRAME_PROCESSOR, false);
     auto depthFrameProcessor = std::dynamic_pointer_cast<DepthFrameProcessor>(frameProcessor.get());
     if(!depthFrameProcessor) {
         return;
     }
-    if(!enable) {
+    if(!enable && !depthFrameProcessor->usesOpenNIHardwareD2C()) {
         // Disabling hardware D2C is a best-effort fallback: query the state first and return
         // early if it is already disabled, to avoid the "not allowed while streaming" exception.
         if(!depthFrameProcessor->isHardwareD2CProcessEnabled()) {

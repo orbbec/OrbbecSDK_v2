@@ -170,9 +170,13 @@ FrameCallback SensorBase::getFrameCallback() const {
     return frameCallback_;
 }
 
+std::shared_ptr<const StreamProfile> SensorBase::getRestartStreamProfile() const {
+    return activatedStreamProfile_;
+}
+
 void SensorBase::restartStream() {
-    VALIDATE_NOT_NULL(activatedStreamProfile_);
-    auto curSp    = activatedStreamProfile_;
+    auto curSp = getRestartStreamProfile();
+    VALIDATE_NOT_NULL(curSp);
     auto callback = frameCallback_;
     stop();
     BEGIN_TRY_EXECUTE(start(curSp, callback);)

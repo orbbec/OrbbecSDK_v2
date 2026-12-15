@@ -27,8 +27,8 @@ PlaybackDevicePort::PlaybackDevicePort(const std::string &filePath)
     {
         double version = 1.0;
         auto   data    = reader_->getPropertyData(versionPropertyId_);
-        if(!data.empty()) {
-            version = *reinterpret_cast<double *>(data.data());
+        if(data.size() == sizeof(version)) {
+            memcpy(&version, data.data(), sizeof(version));
         }
 
         if(utils::validateBagFileVersion(version)) {
@@ -37,6 +37,15 @@ PlaybackDevicePort::PlaybackDevicePort(const std::string &filePath)
         else {
             // todo: print the sdk version and the bag file version
             THROW_UNSUPPORTED_OPERATION_EXCEPTION(utils::createUnsupportedBagFileVersionMessage(version));
+        }
+    }
+
+    // Once either stream has a state marker, a missing marker on another recorded depth or IR stream indicates an incomplete recording.
+    if(isOpenNIProcessedRecording()) {
+        for(const auto sensor: { OB_SENSOR_DEPTH, OB_SENSOR_IR }) {
+            if(reader_->getStreamProfile(utils::mapSensorTypeToStreamType(sensor)) && getOpenNIRecordingState(sensor) == OpenNIRecordingState::Unspecified) {
+                THROW_INVALID_DATA_EXCEPTION("Missing OpenNI frame processing state");
+            }
         }
     }
 
@@ -377,6 +386,10 @@ std::vector<uint8_t> PlaybackDevicePort::getRecordedStructData(uint32_t property
     }
 
     return data;
+}
+
+OpenNIRecordingState PlaybackDevicePort::getOpenNIRecordingState(OBSensorType sensor) const {
+    return readOpenNIRecordingState(sensor, reader_->getPropertyData(openNIRecordingStateProperty(sensor)));
 }
 
 std::shared_ptr<DeviceInfo> PlaybackDevicePort::getDeviceInfo() const {

@@ -43,6 +43,13 @@
 
 namespace libobsensor {
 
+std::vector<uint8_t> PlaybackDevice::getRecordedOpenNIDepthProcessorParams() const {
+    if(!port_->isPropertySupported(OB_OPENNI_DEPTH_PROCESSOR_PARAM)) {
+        return {};
+    }
+    return port_->getRecordedStructData(OB_OPENNI_DEPTH_PROCESSOR_PARAM);
+}
+
 PlaybackDevice::PlaybackDevice(const std::string &filePath) : filePath_(filePath), port_(std::make_shared<PlaybackDevicePort>(filePath)) {
     isPlaybackDevice_ = true;
     init();
@@ -349,12 +356,18 @@ void PlaybackDevice::initSensorList() {
                 }
             }
             else if(isDeviceInOrbbecSeries(OpenniDW2Pids, vid, pid)) {
-                sensor = std::make_shared<DW2DisparitySensor>(this, OB_SENSOR_DEPTH, port_);
+                auto dw2Sensor = std::make_shared<DW2DisparitySensor>(this, OB_SENSOR_DEPTH, port_);
+                sensor         = dw2Sensor;
                 sensor->setStreamProfileList(port_->getStreamProfileList(OB_SENSOR_DEPTH));
                 sensor->updateFormatFilterConfig({});  // for call convertProfileAsDisparityBasedProfile
 
                 auto algParamManager = getComponentT<PlaybackDeviceParamManager>(OB_DEV_COMPONENT_ALG_PARAM_MANAGER);
                 algParamManager->bindDisparityParam(sensor->getStreamProfileList());
+                if(!algParamManager->hasRecordedOpenNIDepth()) {
+                    // DW2 recordings without a state marker contain raw disparity at the capture resolution.
+                    dw2Sensor->markOutputDisparityFrame(true);
+                    dw2Sensor->setFrameProcessParam(algParamManager->getOpenNIFrameProcessParam());
+                }
 
                 auto propServer = getPropertyServer();
 
@@ -362,9 +375,12 @@ void PlaybackDevice::initSensorList() {
                 if(port_->isPropertySupported(OB_PROP_DEPTH_PRECISION_LEVEL_INT)) {
                     OBPropertyValue value{};
                     port_->getRecordedPropertyValue(OB_PROP_DEPTH_PRECISION_LEVEL_INT, &value);
-                    std::dynamic_pointer_cast<DW2DisparitySensor>(sensor)->setDepthUnit(
-                        utils::depthPrecisionLevelToUnit(static_cast<OBDepthPrecisionLevel>(value.intValue)));
+                    dw2Sensor->setDepthUnit(utils::depthPrecisionLevelToUnit(static_cast<OBDepthPrecisionLevel>(value.intValue)));
                     propServer->setPropertyValueT<int>(OB_PROP_DEPTH_PRECISION_LEVEL_INT, value.intValue);
+                }
+                if(port_->isPropertySupported(OpenNIRecordedDepthUnitProperty)) {
+                    auto unit = decodeOpenNIDepthUnit(port_->getRecordedStructData(OpenNIRecordedDepthUnitProperty));
+                    dw2Sensor->setDepthUnit(unit);
                 }
             }
             else if(isDeviceInOrbbecSeries(OpenniDWPids, vid, pid)) {
@@ -383,6 +399,10 @@ void PlaybackDevice::initSensorList() {
                     std::dynamic_pointer_cast<DWDisparitySensor>(sensor)->setDepthUnit(
                         utils::depthPrecisionLevelToUnit(static_cast<OBDepthPrecisionLevel>(value.intValue)));
                     propServer->setPropertyValueT<int>(OB_PROP_DEPTH_PRECISION_LEVEL_INT, value.intValue);
+                }
+                if(port_->isPropertySupported(OpenNIRecordedDepthUnitProperty)) {
+                    auto unit = decodeOpenNIDepthUnit(port_->getRecordedStructData(OpenNIRecordedDepthUnitProperty));
+                    std::dynamic_pointer_cast<DWDisparitySensor>(sensor)->setDepthUnit(unit);
                 }
             }
             else if(isDeviceInOrbbecSeries(OpenniMaxPids, vid, pid)) {
@@ -475,7 +495,15 @@ void PlaybackDevice::initSensorList() {
 
         if(frameProcessor) {
             LOG_DEBUG("Try to init playback depth frame processor property");
-            auto                              server          = getPropertyServer();
+            auto       server         = getPropertyServer();
+            const auto recordingState = port_->getOpenNIRecordingState(OB_SENSOR_DEPTH);
+            if(recordingState != OpenNIRecordingState::Unspecified) {
+                // The recording already contains the output of these stages. Only geometric transforms remain for playback.
+                frameProcessor->setConfigValue("HardwareD2CProcessor#255", 0);
+                frameProcessor->setConfigValue("DisparityTransform#255", 0);
+                frameProcessor->setConfigValue("NoiseRemovalFilter#255", 0);
+                return frameProcessor;
+            }
             const std::array<OBPropertyID, 4> depthProperties = { OB_PROP_SDK_DISPARITY_TO_DEPTH_BOOL, OB_PROP_DEPTH_NOISE_REMOVAL_FILTER_BOOL,
                                                                   OB_PROP_DEPTH_NOISE_REMOVAL_FILTER_MAX_SPECKLE_SIZE_INT,
                                                                   OB_PROP_DEPTH_NOISE_REMOVAL_FILTER_MAX_DIFF_INT };
@@ -597,6 +625,10 @@ void PlaybackDevice::initSensorList() {
     registerComponent(OB_DEV_COMPONENT_IR_FRAME_PROCESSOR, [this]() {
         auto factory        = getComponentT<FrameProcessorFactory>(OB_DEV_COMPONENT_FRAME_PROCESSOR_FACTORY);
         auto frameProcessor = factory->createFrameProcessor(OB_SENSOR_IR);
+        if(frameProcessor && port_->getOpenNIRecordingState(OB_SENSOR_IR) == OpenNIRecordingState::Infrared) {
+            frameProcessor->setConfigValue("IrResizer#0", 0);
+            frameProcessor->setConfigValue("IrResizer#1", 0);
+        }
         return frameProcessor;
     });
 

@@ -164,12 +164,20 @@ public:
     uint8_t     getPixelAvailableBitSize() const;
     void        setPixelAvailableBitSize(uint8_t bitSize);
 
+    bool isHardwareD2CAligned() const {
+        return hardwareD2CAligned_;
+    }
+    void setHardwareD2CAligned(bool aligned) {
+        hardwareD2CAligned_ = aligned;
+    }
+
     virtual void copyInfoFromOther(std::shared_ptr<const Frame> sourceFrame) override;
 
 protected:
     OBPixelType pixelType_;              // 0: depth, 1: disparity for structure light camara, 2: raw phase for tof camara
     uint8_t     availablePixelBitSize_;  // available bit size of each pixel
-    uint32_t    stride_ = 0;
+    uint32_t    stride_             = 0;
+    bool        hardwareD2CAligned_ = false;
 };
 
 class ColorFrame : public VideoFrame {

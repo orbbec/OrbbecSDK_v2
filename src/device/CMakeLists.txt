@@ -14,6 +14,20 @@ target_sources(${OB_TARGET_DEVICE} PRIVATE ${SOURCE_FILES} ${HEADER_FILES})
 target_link_libraries(${OB_TARGET_DEVICE} PUBLIC ob::shared ob::core ob::platform ob::filter)
 target_include_directories(${OB_TARGET_DEVICE} PUBLIC ${OB_PUBLIC_HEADERS_DIR} ${CMAKE_CURRENT_LIST_DIR})
 
+# Some C++11 standard libraries, including the ARM32 GCC 4.9 toolchain, lack the shared_ptr atomic overloads.
+include(CheckCXXSourceCompiles)
+check_cxx_source_compiles("
+    #include <atomic>
+    #include <memory>
+    int main() {
+        std::shared_ptr<int> value;
+        std::atomic_store(&value, std::atomic_load(&value));
+        return 0;
+    }" OB_HAS_SHARED_PTR_ATOMICS)
+if(OB_HAS_SHARED_PTR_ATOMICS)
+    target_compile_definitions(${OB_TARGET_DEVICE} PUBLIC OB_HAS_SHARED_PTR_ATOMICS)
+endif()
+
 # common:
 add_subdirectory(context)
 add_subdirectory(devicemanager)

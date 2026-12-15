@@ -19,6 +19,7 @@
 #include "sensor/video/DisparityBasedSensor.hpp"
 #include "timestamp/GlobalTimestampFitter.hpp"
 #include "timestamp/DeviceClockSynchronizer.hpp"
+#include "property/InternalProperty.hpp"
 #include "property/VendorPropertyAccessor.hpp"
 #include "property/UvcPropertyAccessor.hpp"
 #include "property/PropertyServer.hpp"
@@ -48,6 +49,14 @@ DWDevice::~DWDevice() noexcept {
 
 void DWDevice::init() {
     OpenNIDeviceBase::init();
+
+    auto fwVersion = getFirmwareVersionInt();
+    auto pid       = deviceInfo_->pid_;
+    if(((pid == OB_DEVICE_DW_PID || pid == OB_DEVICE_GEMINI_E_LITE_PID) && fwVersion >= 30004)
+       || ((pid == OB_DEVICE_DCW_PID || pid == OB_DEVICE_GEMINI_E_PID) && fwVersion >= 40001)) {
+        auto propertyServer = getPropertyServer();
+        propertyServer->registerProperty(OB_STRUCT_DEPTH_STREAM_PROFILE, "", "w", vendorPropertyAccessor_);
+    }
 }
 
 void DWDevice::initSensorList() {

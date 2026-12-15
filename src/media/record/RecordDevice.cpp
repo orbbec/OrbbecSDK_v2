@@ -11,19 +11,41 @@
 #include "IDeviceSyncConfigurator.hpp"
 #include "openni/OpenNIDisparitySensor.hpp"
 #include "openni/OpenNIDeviceBase.hpp"
+#include "playback/PlaybackDevice.hpp"
 #include "comprehensivefilter/DepthPostFilterParamsManager.hpp"
+#include "logger/LoggerInterval.hpp"
+
+#include <cstring>
 
 namespace libobsensor {
+namespace {
+const std::map<OBSensorType, std::array<OBPropertyID, 3>> openNIGeometryProperties = {
+    { OB_SENSOR_DEPTH, { OB_PROP_DEPTH_MIRROR_BOOL, OB_PROP_DEPTH_FLIP_BOOL, OB_PROP_DEPTH_ROTATE_INT } },
+    { OB_SENSOR_IR, { OB_PROP_IR_MIRROR_BOOL, OB_PROP_IR_FLIP_BOOL, OB_PROP_IR_ROTATE_INT } },
+    { OB_SENSOR_COLOR, { OB_PROP_COLOR_MIRROR_BOOL, OB_PROP_COLOR_FLIP_BOOL, OB_PROP_COLOR_ROTATE_INT } },
+};
+}  // namespace
 
 RecordDevice::RecordDevice(std::shared_ptr<IDevice> device, const std::string &filePath, bool compressionsEnabled)
     : device_(device), filePath_(filePath), isCompressionsEnabled_(compressionsEnabled), maxFrameQueueSize_(UINT16_MAX), isPaused_(false) {
 
-    writer_ = std::make_shared<RosWriter>(filePath_, isCompressionsEnabled_);
+    auto playback = std::dynamic_pointer_cast<PlaybackDevice>(device_);
+    if(playback && playback->isOpenNIProcessedRecording()) {
+        THROW_UNSUPPORTED_OPERATION_EXCEPTION("Re-recording processed OpenNI streams is not supported");
+    }
+
+    writer_          = std::make_shared<RosWriter>(filePath_, isCompressionsEnabled_);
+    auto info        = device_->getInfo();
+    openNIRecording_ = !device_->isPlaybackDevice()
+                       && (isDeviceInOrbbecSeries(OpenniDWPids, info->vid_, info->pid_) || isDeviceInOrbbecSeries(OpenniDW2Pids, info->vid_, info->pid_));
     writeAllProperties();
 }
 
 void RecordDevice::init() {
     const auto &sensorTypeList = device_->getSensorTypeList();
+    if(openNIRecording_) {
+        initOpenNIRecordingProperties();
+    }
 
     // Populate all once-flags before registering any callback, so an in-flight callback never
     // observes a partially built map.
@@ -36,7 +58,14 @@ void RecordDevice::init() {
     // during/after destruction simply drops the frame.
     std::weak_ptr<RecordDevice> weakSelf = shared_from_this();
     for(const auto &sensorType: sensorTypeList) {
-        device_->getSensor(sensorType)->setFrameRecordingCallback([weakSelf](std::shared_ptr<const Frame> frame) {
+        auto sensor = device_->getSensor(sensorType);
+        if(openNIRecording_) {
+            openNIRecordingSensors_.emplace_back(sensor.get());
+            if(sensorType == OB_SENSOR_DEPTH) {
+                openNIDepthSensor_ = std::dynamic_pointer_cast<OpenNIDisparitySensor>(sensor.get());
+            }
+        }
+        sensor->setFrameRecordingCallback([weakSelf](std::shared_ptr<const Frame> frame) {
             auto self = weakSelf.lock();
             if(!self) {
                 return;
@@ -47,10 +76,23 @@ void RecordDevice::init() {
 }
 
 RecordDevice::~RecordDevice() {
-    isPaused_                  = true;
-    const auto &sensorTypeList = device_->getSensorTypeList();
-    for(const auto &sensorType: sensorTypeList) {
-        device_->getSensor(sensorType)->setFrameRecordingCallback(nullptr);
+    isPaused_ = true;
+    if(openNIPropertyCallbackToken_) {
+        // The device may already be deactivated after disconnection, where getPropertyServer() throws.
+        BEGIN_TRY_EXECUTE({ device_->getPropertyServer()->unregisterAccessCallback(openNIPropertyCallbackToken_); })
+        CATCH_EXCEPTION_AND_EXECUTE({ LOG_DEBUG("RecordDevice Destructor: device deactivated, skip unregistering OpenNI property callbacks"); })
+    }
+    if(openNIRecording_) {
+        for(const auto &registeredSensor: openNIRecordingSensors_) {
+            if(auto sensor = registeredSensor.lock()) {
+                sensor->setFrameRecordingCallback(nullptr);
+            }
+        }
+    }
+    else {
+        for(auto sensorType: device_->getSensorTypeList()) {
+            device_->getSensor(sensorType)->setFrameRecordingCallback(nullptr);
+        }
     }
 
     for(auto &item: frameQueueMap_) {
@@ -69,20 +111,214 @@ RecordDevice::~RecordDevice() {
 }
 
 void RecordDevice::onFrameRecordingCallback(std::shared_ptr<const Frame> frame) {
-    if(isPaused_) {
+    if(isPaused_ || recordingConfigurationChanged_) {
         return;
     }
 
-    auto sensorType = utils::mapFrameTypeToSensorType(frame->getType());
-    initializeFrameQueueOnce(sensorType, frame);
+    const auto             sensorType  = utils::mapFrameTypeToSensorType(frame->getType());
+    const bool             openNIVideo = openNIRecording_ && openNIGeometryProperties.count(sensorType) != 0;
+    std::shared_ptr<Frame> copy;
+    if(openNIVideo && sensorType != OB_SENSOR_COLOR) {
+        const auto video = frame->as<const VideoFrame>();
+        copy             = FrameFactory::createVideoFrame(frame->getType(), frame->getFormat(), video->getWidth(), video->getHeight(), video->getStride());
+        copy->updateData(frame->getData(), frame->getDataSize());
+        copy->copyInfoFromOther(frame);
+    }
+    else {
+        copy = FrameFactory::createFrameFromOtherFrame(frame, true);
+    }
 
-    auto copy = FrameFactory::createFrameFromOtherFrame(frame, true);
-    {
-        std::unique_lock<std::mutex> lock(frameCallbackMutex_);
-        if(frameQueueMap_.count(sensorType)) {
-            frameQueueMap_[sensorType]->enqueue(copy);
+    std::lock_guard<std::mutex> lock(frameCallbackMutex_);
+    if(isPaused_ || recordingConfigurationChanged_) {
+        return;
+    }
+    if(openNIRecording_ && openNIRecordingProperties_->changed) {
+        endOpenNIRecording();
+        return;
+    }
+    if(openNIVideo) {
+        if(!captureOpenNIStreamState(sensorType, frame->as<const VideoFrame>())) {
+            return;
+        }
+        copy->setStreamProfile(openNIProfiles_.at(sensorType).profile);
+    }
+    initializeFrameQueueOnce(sensorType, frame);
+    frameQueueMap_.at(sensorType)->enqueue(copy);
+}
+
+void RecordDevice::initOpenNIRecordingProperties() {
+    auto                  server = device_->getPropertyServer();
+    std::vector<uint32_t> properties{ OB_PROP_DEPTH_PRECISION_LEVEL_INT, OB_PROP_DEPTH_ALIGN_HARDWARE_BOOL };
+    for(const auto &geometry: openNIGeometryProperties) {
+        properties.insert(properties.end(), geometry.second.begin(), geometry.second.end());
+    }
+    properties.erase(
+        std::remove_if(properties.begin(), properties.end(), [&](uint32_t id) { return !server->isPropertySupported(id, PROP_OP_READ, PROP_ACCESS_INTERNAL); }),
+        properties.end());
+
+    auto state = std::make_shared<OpenNIRecordingProperties>();
+    for(auto id: properties) {
+        state->values.emplace(id, OpenNIRecordingProperty{});
+    }
+    openNIPropertyCallbackToken_ = server->registerAccessCallback(properties, [state](uint32_t id, const uint8_t *data, size_t size, PropertyOperationType op) {
+        if(op != PROP_OP_WRITE || size != sizeof(OBPropertyValue)) {
+            return;
+        }
+        OBPropertyValue value;
+        std::memcpy(&value, data, sizeof(value));
+        std::lock_guard<std::mutex> lock(state->mutex);
+        auto                       &property = state->values.at(id);
+        if(property.recorded && property.value != value.intValue) {
+            state->changed = true;
+        }
+        property.value       = value.intValue;
+        property.initialized = true;
+    });
+    for(auto id: properties) {
+        const auto                  value = server->getPropertyValueT<int>(id);
+        std::lock_guard<std::mutex> lock(state->mutex);
+        auto                       &property = state->values.at(id);
+        if(!property.initialized) {
+            property.value       = value;
+            property.initialized = true;
         }
     }
+    openNIRecordingProperties_ = std::move(state);
+}
+
+void RecordDevice::endOpenNIRecording() {
+    recordingConfigurationChanged_ = true;
+    LOG_ERROR("OpenNI stream configuration changed during recording. Start a new recording for the new configuration");
+}
+
+bool RecordDevice::captureOpenNIStreamState(OBSensorType sensor, const std::shared_ptr<const VideoFrame> &frame) {
+    auto                                              profile   = frame->getStreamProfile()->as<const VideoStreamProfile>();
+    auto                                              depthUnit = 0.0f;
+    auto                                              state     = sensor == OB_SENSOR_IR ? OpenNIRecordingState::Infrared : OpenNIRecordingState::Unspecified;
+    std::array<uint8_t, 11>                           d2cProfile{};
+    std::shared_ptr<const OpenNIDepthRecordingConfig> depthConfig;
+    if(sensor == OB_SENSOR_DEPTH) {
+        auto depthSensor = openNIDepthSensor_.lock();
+        depthConfig      = depthSensor ? depthSensor->getDepthRecordingConfig() : nullptr;
+        if(!depthConfig) {
+            LOG_WARN_INTVL("Missing stream configuration for OpenNI depth recording");
+            return false;
+        }
+        depthUnit = frame->as<const DepthFrame>()->getValueScale();
+        if(!std::isfinite(depthUnit) || depthUnit <= 0) {
+            LOG_WARN_INTVL("OpenNI depth frame {} has an invalid depth unit", frame->getNumber());
+            return false;
+        }
+        if(frame->isHardwareD2CAligned()) {
+            state           = OpenNIRecordingState::HardwareAlignedDepth;
+            const auto &d2c = depthConfig->d2cProfile;
+            const auto  lo  = [](uint16_t value) { return static_cast<uint8_t>(value); };
+            const auto  hi  = [](uint16_t value) { return static_cast<uint8_t>(value >> 8); };
+            // Version, original Depth/Color sizes in little-endian order, parameter index, and size matching setting.
+            d2cProfile = { { 1, lo(d2c.depthWidth), hi(d2c.depthWidth), lo(d2c.depthHeight), hi(d2c.depthHeight), lo(d2c.colorWidth), hi(d2c.colorWidth),
+                             lo(d2c.colorHeight), hi(d2c.colorHeight), d2c.paramIndex, static_cast<uint8_t>(depthConfig->matchD2CTargetResolution) } };
+        }
+        else if(frame->getPixelType() == OB_PIXEL_DEPTH) {
+            state = OpenNIRecordingState::Depth;
+        }
+        else if(frame->getPixelType() == OB_PIXEL_DISPARITY) {
+            state = OpenNIRecordingState::Disparity;
+        }
+        else {
+            LOG_WARN_INTVL("OpenNI depth frame {} has an unexpected pixel type {}", frame->getNumber(), static_cast<int>(frame->getPixelType()));
+            return false;
+        }
+    }
+
+    auto recorded = openNIProfiles_.find(sensor);
+    if(recorded != openNIProfiles_.end()) {
+        const auto &saved = recorded->second;
+        if(*saved.profile == *profile && saved.state == state && saved.depthUnit == depthUnit && saved.d2cProfile == d2cProfile) {
+            return true;
+        }
+        endOpenNIRecording();
+        return false;
+    }
+
+    std::shared_ptr<const VideoStreamProfile> snapshot;
+    try {
+        snapshot = profile->clone()->as<const VideoStreamProfile>();
+        // Confirm the calibration before accepting a frame as the first frame of a stream.
+        snapshot->getIntrinsic();
+        snapshot->getDistortion();
+    }
+    catch(const std::exception &e) {
+        LOG_WARN_INTVL("Skipping OpenNI recording frame for sensor {}: {}", static_cast<int>(sensor), e.what());
+        return false;
+    }
+
+    const auto         &geometryProperties = openNIGeometryProperties.at(sensor);
+    std::array<int, 3>  geometry{};
+    std::array<bool, 3> geometrySupported{};
+    int                 precision          = 0;
+    bool                precisionSupported = false;
+    bool                alignSupported     = false;
+    {
+        auto                       &properties = *openNIRecordingProperties_;
+        std::lock_guard<std::mutex> lock(properties.mutex);
+        if(properties.changed) {
+            endOpenNIRecording();
+            return false;
+        }
+        for(size_t i = 0; i < geometryProperties.size(); ++i) {
+            auto property = properties.values.find(geometryProperties[i]);
+            if(property != properties.values.end()) {
+                geometry[i]               = property->second.value;
+                geometrySupported[i]      = true;
+                property->second.recorded = true;
+            }
+        }
+        if(sensor == OB_SENSOR_DEPTH) {
+            auto property = properties.values.find(OB_PROP_DEPTH_PRECISION_LEVEL_INT);
+            if(property != properties.values.end()) {
+                precision                 = property->second.value;
+                precisionSupported        = true;
+                property->second.recorded = true;
+            }
+            property = properties.values.find(OB_PROP_DEPTH_ALIGN_HARDWARE_BOOL);
+            if(property != properties.values.end()) {
+                alignSupported            = true;
+                property->second.recorded = true;
+            }
+        }
+    }
+
+    // Only depth and IR carry processing state. Color uses the standard playback path.
+    if(state != OpenNIRecordingState::Unspecified) {
+        const uint8_t data[] = { 1, static_cast<uint8_t>(state) };
+        writer_->writeProperty(openNIRecordingStateProperty(sensor), data, sizeof(data));
+    }
+    if(sensor == OB_SENSOR_DEPTH) {
+        const auto unit = encodeOpenNIDepthUnit(depthUnit);
+        writer_->writeProperty(OpenNIRecordedDepthUnitProperty, unit.data(), static_cast<uint32_t>(unit.size()));
+        if(state == OpenNIRecordingState::HardwareAlignedDepth) {
+            writer_->writeProperty(OpenNIRecordedD2CProfileProperty, d2cProfile.data(), static_cast<uint32_t>(d2cProfile.size()));
+        }
+        if(alignSupported) {
+            writePropertyValue(OB_PROP_DEPTH_ALIGN_HARDWARE_BOOL, state == OpenNIRecordingState::HardwareAlignedDepth);
+        }
+        if(precisionSupported) {
+            writePropertyValue(OB_PROP_DEPTH_PRECISION_LEVEL_INT, precision);
+        }
+        writePropertyValue(OB_OPENNI_DEPTH_PROCESSOR_PARAM, depthConfig->processParam);
+    }
+    for(size_t i = 0; i < geometryProperties.size(); ++i) {
+        if(geometrySupported[i]) {
+            if(i == 2) {
+                writePropertyValue(geometryProperties[i], geometry[i]);
+            }
+            else {
+                writePropertyValue(geometryProperties[i], geometry[i] != 0);
+            }
+        }
+    }
+    openNIProfiles_.emplace(sensor, RecordingProfile{ snapshot, state, depthUnit, d2cProfile });
+    return true;
 }
 
 void RecordDevice::pause() {
@@ -119,7 +355,9 @@ void RecordDevice::writeAllProperties() {
 void RecordDevice::stopRecord() {
     writer_->writeDeviceInfo(std::dynamic_pointer_cast<DeviceBase>(device_)->getInfo());
     writer_->writeStreamProfiles();
-    writeOpenNIDepthProcessorParams();
+    if(!openNIRecording_) {
+        writeOpenNIDepthProcessorParams();
+    }
 }
 
 void RecordDevice::writeVersionProperty() {
@@ -129,14 +367,10 @@ void RecordDevice::writeVersionProperty() {
     writer_->writeProperty(versionPropertyId_, data.data(), static_cast<uint32_t>(data.size()));
 }
 
-// Depth frames of the DW/DW2 series and IR frames of the DW series are recorded after the frame processor,
-// so the frame transform and the software depth filter are already applied to the recorded pixels.
-static bool isDepthRecordedAfterProcessing(uint16_t vid, uint16_t pid) {
+// Depth frames of the DW/DW2 series are recorded after the noise removal filter of the frame processor,
+// so the filter is already applied to the recorded pixels.
+static bool isDepthNoiseRemovalFilterAppliedBeforeRecording(uint16_t vid, uint16_t pid) {
     return isDeviceInOrbbecSeries(OpenniDWPids, vid, pid) || isDeviceInOrbbecSeries(OpenniDW2Pids, vid, pid);
-}
-
-static bool isIRRecordedAfterProcessing(uint16_t vid, uint16_t pid) {
-    return isDeviceInOrbbecSeries(OpenniDWPids, vid, pid);
 }
 
 void RecordDevice::writeFilterProperty() {
@@ -147,8 +381,13 @@ void RecordDevice::writeFilterProperty() {
     if(!isDeviceInOrbbecSeries(FemtoBoltDevPids, vid, pid) && !isDeviceInOrbbecSeries(FemtoMegaDevPids, vid, pid)) {
         // filter property
         writePropertyT<bool>(OB_PROP_DISPARITY_TO_DEPTH_BOOL);
-        writePropertyT<bool>(OB_PROP_SDK_DISPARITY_TO_DEPTH_BOOL);
-        if(isDepthRecordedAfterProcessing(vid, pid)) {
+        if(openNIRecording_) {
+            writePropertyT<bool>(OB_PROP_SDK_DISPARITY_TO_DEPTH_BOOL, false);
+        }
+        else {
+            writePropertyT<bool>(OB_PROP_SDK_DISPARITY_TO_DEPTH_BOOL);
+        }
+        if(isDepthNoiseRemovalFilterAppliedBeforeRecording(vid, pid)) {
             // the filter is already applied to the recorded depth frames, record it as disabled to avoid filtering twice on playback
             writePropertyT<bool>(OB_PROP_DEPTH_NOISE_REMOVAL_FILTER_BOOL, false);
         }
@@ -172,10 +411,6 @@ void RecordDevice::writeFilterProperty() {
 }
 
 void RecordDevice::writeFrameGeometryProperty() {
-    auto devInfo = device_->getInfo();
-    auto vid     = devInfo->vid_;
-    auto pid     = devInfo->pid_;
-
     writePropertyT<bool>(OB_PROP_COLOR_FLIP_BOOL);
     writePropertyT<bool>(OB_PROP_COLOR_MIRROR_BOOL);
     writePropertyT<int>(OB_PROP_COLOR_ROTATE_INT);
@@ -188,28 +423,13 @@ void RecordDevice::writeFrameGeometryProperty() {
     writePropertyT<bool>(OB_PROP_COLOR_RIGHT_MIRROR_BOOL);
     writePropertyT<int>(OB_PROP_COLOR_RIGHT_ROTATE_INT);
 
-    // the transform is already applied to the recorded frames, record it as identity so that playback does not apply it again
-    if(isDepthRecordedAfterProcessing(vid, pid)) {
-        writePropertyT<bool>(OB_PROP_DEPTH_FLIP_BOOL, false);
-        writePropertyT<bool>(OB_PROP_DEPTH_MIRROR_BOOL, false);
-        writePropertyT<int>(OB_PROP_DEPTH_ROTATE_INT, 0);
-    }
-    else {
-        writePropertyT<bool>(OB_PROP_DEPTH_FLIP_BOOL);
-        writePropertyT<bool>(OB_PROP_DEPTH_MIRROR_BOOL);
-        writePropertyT<int>(OB_PROP_DEPTH_ROTATE_INT);
-    }
+    writePropertyT<bool>(OB_PROP_DEPTH_FLIP_BOOL);
+    writePropertyT<bool>(OB_PROP_DEPTH_MIRROR_BOOL);
+    writePropertyT<int>(OB_PROP_DEPTH_ROTATE_INT);
 
-    if(isIRRecordedAfterProcessing(vid, pid)) {
-        writePropertyT<bool>(OB_PROP_IR_FLIP_BOOL, false);
-        writePropertyT<bool>(OB_PROP_IR_MIRROR_BOOL, false);
-        writePropertyT<int>(OB_PROP_IR_ROTATE_INT, 0);
-    }
-    else {
-        writePropertyT<bool>(OB_PROP_IR_FLIP_BOOL);
-        writePropertyT<bool>(OB_PROP_IR_MIRROR_BOOL);
-        writePropertyT<int>(OB_PROP_IR_ROTATE_INT);
-    }
+    writePropertyT<bool>(OB_PROP_IR_FLIP_BOOL);
+    writePropertyT<bool>(OB_PROP_IR_MIRROR_BOOL);
+    writePropertyT<int>(OB_PROP_IR_ROTATE_INT);
 
     writePropertyT<bool>(OB_PROP_IR_RIGHT_FLIP_BOOL);
     writePropertyT<bool>(OB_PROP_IR_RIGHT_MIRROR_BOOL);
@@ -376,8 +596,19 @@ void RecordDevice::writeOpenNIDepthProcessorParams() {
     if(vid == ORBBEC_DEVICE_VID) {
         if(isDeviceInOrbbecSeries(OpenniDW2Pids, vid, pid) || isDeviceInOrbbecSeries(OpenniMaxPids, vid, pid)
            || isDeviceInOrbbecSeries(OpenniDWPids, vid, pid)) {
-            OpenNIFrameProcessParam processParam = std::dynamic_pointer_cast<OpenNIDeviceBase>(device_)->getFrameProcessParam();
-            writer_->writeProperty(OB_OPENNI_DEPTH_PROCESSOR_PARAM, reinterpret_cast<uint8_t *>(&processParam), sizeof(OpenNIFrameProcessParam));
+            if(auto playback = std::dynamic_pointer_cast<PlaybackDevice>(device_)) {
+                const auto data = playback->getRecordedOpenNIDepthProcessorParams();
+                if(data.size() == sizeof(OpenNIFrameProcessParam)) {
+                    writer_->writeProperty(OB_OPENNI_DEPTH_PROCESSOR_PARAM, data.data(), static_cast<uint32_t>(data.size()));
+                }
+                else if(!data.empty()) {
+                    LOG_WARN("Invalid OpenNI depth processor parameters in playback recording, skipping property");
+                }
+            }
+            else if(auto device = std::dynamic_pointer_cast<OpenNIDeviceBase>(device_)) {
+                const auto processParam = device->getFrameProcessParam();
+                writer_->writeProperty(OB_OPENNI_DEPTH_PROCESSOR_PARAM, reinterpret_cast<const uint8_t *>(&processParam), sizeof(processParam));
+            }
         }
     }
 }

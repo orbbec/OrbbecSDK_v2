@@ -69,9 +69,10 @@ public:
     uint64_t getAndResetDroppedFrameStatus() override;
 
 protected:
-    virtual void restartStream();
-    virtual void updateStreamState(OBStreamState state);
-    virtual void watchStreamState();
+    virtual void                                 restartStream();
+    virtual std::shared_ptr<const StreamProfile> getRestartStreamProfile() const;
+    virtual void                                 updateStreamState(OBStreamState state);
+    virtual void                                 watchStreamState();
 
     virtual void outputFrame(std::shared_ptr<Frame> frame);
 

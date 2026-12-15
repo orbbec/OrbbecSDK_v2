@@ -3,10 +3,13 @@
 
 #include "FrameProcessor.hpp"
 #include "context/DynamicLibraryManager.hpp"
+#include <IFrame.hpp>
 #include "environment/EnvConfig.hpp"
 #include "frame/FrameFactory.hpp"
 #include "utils/Utils.hpp"
+#include "logger/LoggerInterval.hpp"
 #include "property/InternalProperty.hpp"
+#include "common/DevicePids.hpp"
 
 namespace libobsensor {
 FrameProcessorFactory::FrameProcessorFactory(IDevice *owner) : DeviceComponentBase(owner) {
@@ -42,6 +45,9 @@ FrameProcessorFactory::FrameProcessorFactory(IDevice *owner) : DeviceComponentBa
             if(!context_->set_pre_process_param) {
                 LOG_WARN("ob_frame_processor_set_pre_process_param not found in dylib, pre-process param setting is not supported by this plugin version");
             }
+            TRY_EXECUTE(context_->process_frame_with_stages =
+                            dylib->get_function<ob_frame *(ob_frame_processor *, ob_frame *, pfunc_ob_frame_processor_stage_callback, void *, ob_error **)>(
+                                "ob_frame_processor_process_frame_with_stages"));
         }
         if(context_->create_context && !context_->context) {
             auto cDevice      = new ob_device;
@@ -148,6 +154,7 @@ FrameProcessor::~FrameProcessor() noexcept {
 
 std::shared_ptr<Frame> FrameProcessor::process(std::shared_ptr<const Frame> frame) {
     std::shared_ptr<Frame> resultFrame;
+    auto                   stageCallback = stageCallback_.load();
 
     if(!context_->process_frame || !privateProcessor_) {
         resultFrame = FrameFactory::createFrameFromOtherFrame(frame, true);
@@ -159,7 +166,9 @@ std::shared_ptr<Frame> FrameProcessor::process(std::shared_ptr<const Frame> fram
         ob_error *error   = nullptr;
         c_frame->frame    = std::const_pointer_cast<Frame>(frame);
 
-        auto rst_frame = context_->process_frame(privateProcessor_, c_frame, &error);
+        auto rst_frame = stageCallback
+                             ? context_->process_frame_with_stages(privateProcessor_, c_frame, &FrameProcessor::onStageCallback, stageCallback.get(), &error)
+                             : context_->process_frame(privateProcessor_, c_frame, &error);
         if(rst_frame) {
             resultFrame = rst_frame->frame;
             delete rst_frame;
@@ -167,8 +176,11 @@ std::shared_ptr<Frame> FrameProcessor::process(std::shared_ptr<const Frame> fram
         delete c_frame;
 
         if(error) {
+            if(stageCallback) {
+                LOG_WARN_INTVL("Frame processing failed: {}", error->message);
+            }
             delete error;
-            resultFrame = FrameFactory::createFrameFromOtherFrame(frame, true);
+            resultFrame = stageCallback ? nullptr : FrameFactory::createFrameFromOtherFrame(frame, true);
         }
     }
 
@@ -177,6 +189,30 @@ std::shared_ptr<Frame> FrameProcessor::process(std::shared_ptr<const Frame> fram
     }
 
     return resultFrame;
+}
+
+void FrameProcessor::setStageCallback(StageCallback callback) {
+    if(!context_->process_frame_with_stages || !privateProcessor_) {
+        THROW_UNSUPPORTED_OPERATION_EXCEPTION("The frame processor library does not support the required OpenNI processing stages");
+    }
+    stageCallback_.store(std::make_shared<StageCallback>(std::move(callback)));
+}
+
+void FrameProcessor::clearStageCallback() {
+    stageCallback_.store(nullptr);
+}
+
+bool FrameProcessor::onStageCallback(ob_frame *frame, FrameProcessorStage stage, bool hardwareD2CApplied, void *userData) {
+    try {
+        return (*static_cast<StageCallback *>(userData))(frame->frame, stage, hardwareD2CApplied);
+    }
+    catch(const std::exception &e) {
+        LOG_WARN_INTVL_THREAD("Frame processing stage failed: {}", e.what());
+    }
+    catch(...) {
+        LOG_WARN_INTVL_THREAD("Frame processing stage failed with an unknown error");
+    }
+    return false;
 }
 
 const std::string &FrameProcessor::getConfigSchema() const {
@@ -192,6 +228,10 @@ void FrameProcessor::updateConfig(std::vector<std::string> &params) {
     context_->update_config(privateProcessor_, params.size(), c_params.data(), &error);
     if(error) {
         delete error;
+        auto depthProcessor = dynamic_cast<DepthFrameProcessor *>(this);
+        if(depthProcessor && depthProcessor->usesOpenNIHardwareD2C()) {
+            THROW_INVALID_PARAM_EXCEPTION("Failed to apply the OpenNI Depth FrameProcessor configuration");
+        }
     }
 }
 
@@ -229,6 +269,13 @@ void DepthFrameProcessor::setHardwareD2CProcessParams(std::shared_ptr<const Vide
                                                       std::shared_ptr<const VideoStreamProfile> depthVideoStreamProfile,
                                                       std::vector<OBCameraParam> calibrationCameraParams, std::vector<OBD2CProfile> d2cProfiles,
                                                       bool matchTargetResolution) {
+    const bool openNI = usesOpenNIHardwareD2C();
+    if(openNI) {
+        openNIHardwareD2CParamsReady_ = false;
+        if(!context_->set_hardware_d2c_params || !context_->process_frame_with_stages || !privateProcessor_) {
+            THROW_UNSUPPORTED_OPERATION_EXCEPTION("The FrameProcessor plugin does not support OpenNI hardware D2C");
+        }
+    }
     uint32_t colorWidth  = colorVideoStreamProfile->getWidth();
     uint32_t colorHeight = colorVideoStreamProfile->getHeight();
     uint32_t depthWidth  = depthVideoStreamProfile->getWidth();
@@ -248,9 +295,13 @@ void DepthFrameProcessor::setHardwareD2CProcessParams(std::shared_ptr<const Vide
     if(!valid || static_cast<size_t>(d2cProfile.paramIndex) + 1 > calibrationCameraParams.size()) {
         THROW_INVALID_PARAM_EXCEPTION("Current stream profile is not support hardware d2c process");
     }
+    if(openNI && (!std::isfinite(d2cProfile.postProcessParam.depthScale) || d2cProfile.postProcessParam.depthScale <= 0)) {
+        THROW_INVALID_PARAM_EXCEPTION("Invalid OpenNI hardware D2C depth scale");
+    }
 
-    currentCameraParam = calibrationCameraParams.at(d2cProfile.paramIndex);
-    currentD2CProfile_ = d2cProfile;
+    currentCameraParam                = calibrationCameraParams.at(d2cProfile.paramIndex);
+    currentD2CProfile_                = d2cProfile;
+    matchHardwareD2CTargetResolution_ = matchTargetResolution;
     if(context_->set_hardware_d2c_params) {
         // get module mirror status
         bool moduleMirrorStatus = false;
@@ -271,14 +322,55 @@ void DepthFrameProcessor::setHardwareD2CProcessParams(std::shared_ptr<const Vide
         if(error) {
             LOG_ERROR("set hardware d2c params failed");
             delete error;
+            if(openNI) {
+                THROW_INVALID_PARAM_EXCEPTION("Failed to configure OpenNI hardware D2C for the selected Depth and Color profiles");
+            }
         }
     }
+    openNIHardwareD2CParamsReady_ = openNI;
 }
 
 void DepthFrameProcessor::enableHardwareD2CProcess(bool enable) {
     auto owner          = getOwner();
     auto propertyServer = owner->getPropertyServer();
-    bool isSupported    = propertyServer->isPropertySupported(OB_PROP_DEPTH_ALIGN_HARDWARE_MODE_INT, PROP_OP_WRITE, PROP_ACCESS_INTERNAL);
+    if(usesOpenNIHardwareD2C()) {
+        const auto *filterEnable = "HardwareD2CProcessor#255";
+        if(!enable) {
+            const auto deviceEnabled = isHardwareD2CProcessEnabled();
+            if(deviceEnabled) {
+                propertyServer->setPropertyValueT(OB_PROP_DEPTH_ALIGN_HARDWARE_BOOL, false);
+            }
+            if(openNIHardwareD2CParamsReady_ || isOpenNIHardwareD2CFilterEnabled()) {
+                setConfigValueSync(filterEnable, 0);
+            }
+            openNIHardwareD2CParamsReady_ = false;
+            return;
+        }
+
+        if(!openNIHardwareD2CParamsReady_
+           || !propertyServer->isPropertySupported(OB_PROP_DEPTH_ALIGN_HARDWARE_BOOL, PROP_OP_READ_WRITE, PROP_ACCESS_INTERNAL)) {
+            THROW_INVALID_PARAM_EXCEPTION("OpenNI hardware D2C requires a supported Depth and Color profile pair");
+        }
+        try {
+            if(propertyServer->isPropertySupported(OB_PROP_DEPTH_ALIGN_HARDWARE_MODE_INT, PROP_OP_WRITE, PROP_ACCESS_INTERNAL)) {
+                propertyServer->setPropertyValueT(OB_PROP_DEPTH_ALIGN_HARDWARE_MODE_INT, currentD2CProfile_.paramIndex);
+            }
+            propertyServer->setPropertyValueT(OB_PROP_DEPTH_ALIGN_HARDWARE_BOOL, true);
+            setConfigValueSync(filterEnable, 1);
+            if(!isHardwareD2CProcessEnabled() || !isOpenNIHardwareD2CFilterEnabled()) {
+                THROW_UNSUPPORTED_OPERATION_EXCEPTION("Failed to enable OpenNI hardware D2C on the device and in the FrameProcessor");
+            }
+        }
+        catch(...) {
+            TRY_EXECUTE(propertyServer->setPropertyValueT(OB_PROP_DEPTH_ALIGN_HARDWARE_BOOL, false));
+            TRY_EXECUTE(setConfigValueSync(filterEnable, 0));
+            openNIHardwareD2CParamsReady_ = false;
+            throw;
+        }
+        return;
+    }
+
+    bool isSupported = propertyServer->isPropertySupported(OB_PROP_DEPTH_ALIGN_HARDWARE_MODE_INT, PROP_OP_WRITE, PROP_ACCESS_INTERNAL);
     if(isSupported && enable) {
         propertyServer->setPropertyValueT(OB_PROP_DEPTH_ALIGN_HARDWARE_MODE_INT, currentD2CProfile_.paramIndex);
     }
@@ -298,6 +390,31 @@ bool DepthFrameProcessor::isHardwareD2CProcessEnabled() const {
         return propertyServer->getPropertyValueT<bool>(OB_PROP_DEPTH_ALIGN_HARDWARE_BOOL);
     }
     return false;
+}
+
+bool DepthFrameProcessor::usesOpenNIHardwareD2C() const {
+    auto owner = getOwner();
+    auto info  = owner->getInfo();
+    return !owner->isPlaybackDevice() && isOpenNIDWSeries(info->vid_, info->pid_);
+}
+
+bool DepthFrameProcessor::isOpenNIHardwareD2CFilterEnabled() {
+    const auto *filterEnable = "HardwareD2CProcessor#255";
+    return getConfigSchemaItem(filterEnable).name != nullptr && getConfigValue(filterEnable) != 0;
+}
+
+bool DepthFrameProcessor::validateOpenNIHardwareD2C(const VideoStreamProfile &depthProfile) {
+    const auto deviceEnabled = isHardwareD2CProcessEnabled();
+    const auto filterEnabled = isOpenNIHardwareD2CFilterEnabled();
+    if(!deviceEnabled && !filterEnabled) {
+        return false;
+    }
+    if(!deviceEnabled || !filterEnabled || !openNIHardwareD2CParamsReady_ || currentD2CProfile_.depthWidth != depthProfile.getWidth()
+       || currentD2CProfile_.depthHeight != depthProfile.getHeight()) {
+        THROW_WRONG_API_CALL_SEQUENCE_EXCEPTION(
+            "OpenNI hardware D2C requires a configured Depth and Color profile pair. Start a Pipeline with hardware D2C or disable the hardware D2C property");
+    }
+    return true;
 }
 
 void DepthFrameProcessor::setPreProcessParam(const OBD2CPreProcessParam &param) {

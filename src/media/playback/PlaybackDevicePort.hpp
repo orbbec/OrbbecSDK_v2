@@ -8,6 +8,7 @@
 #include "StateMachineBase.hpp"
 #include "frame/FrameQueue.hpp"
 #include "ros/RosbagReader.hpp"
+#include "ros/OpenNIRecordingState.hpp"
 #include "component/DeviceComponentBase.hpp"
 
 #include <unordered_map>
@@ -80,6 +81,10 @@ public:
     bool                 getRecordedPropertyRange(uint32_t propertyId, OBPropertyRange *range);
     bool                 isPropertySupported(uint32_t propertyId) const;
     std::vector<uint8_t> getRecordedStructData(uint32_t propertyId);
+    OpenNIRecordingState getOpenNIRecordingState(OBSensorType sensor) const;
+    bool                 isOpenNIProcessedRecording() const {
+        return isPropertySupported(openNIRecordingStateProperty(OB_SENSOR_DEPTH)) || isPropertySupported(openNIRecordingStateProperty(OB_SENSOR_IR));
+    }
 
 private:
     void     playbackLoop();
@@ -97,13 +102,13 @@ private:
     StreamProfileList        streamProfileList_;
     std::shared_ptr<IReader> reader_;
 
-    std::atomic_bool        seekOccurred_;
-    bool                    needUpdateBaseTime_;
-    bool                    isLooping_;
-    std::mutex              playbackMutex_;
-    std::mutex              baseTimestampMutex_;
-    utils::SteadyCondVar    playbackCv_;
-    std::thread             playbackThread_;
+    std::atomic_bool     seekOccurred_;
+    bool                 needUpdateBaseTime_;
+    bool                 isLooping_;
+    std::mutex           playbackMutex_;
+    std::mutex           baseTimestampMutex_;
+    utils::SteadyCondVar playbackCv_;
+    std::thread          playbackThread_;
 
     PlaybackStatusCallback playbackStatusCallback_;
     PlaybackStateMachine   playbackStatus_;

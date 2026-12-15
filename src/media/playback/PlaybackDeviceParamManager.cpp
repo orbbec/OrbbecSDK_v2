@@ -5,6 +5,7 @@
 #include "stream/StreamIntrinsicsManager.hpp"
 #include "property/InternalProperty.hpp"
 #include <algorithm>
+#include <cstring>
 
 namespace libobsensor {
 
@@ -38,6 +39,14 @@ const std::vector<OBCameraParam> &PlaybackDeviceParamManager::getCalibrationCame
 
 const OBIMUCalibrateParams &PlaybackDeviceParamManager::getIMUCalibrationParam() const {
     return imuCalibrationParam_;
+}
+
+bool PlaybackDeviceParamManager::hasRecordedOpenNIDepth() const {
+    return port_->getOpenNIRecordingState(OB_SENSOR_DEPTH) != OpenNIRecordingState::Unspecified;
+}
+
+bool PlaybackDeviceParamManager::hasRecordedHardwareD2C() const {
+    return port_->getOpenNIRecordingState(OB_SENSOR_DEPTH) == OpenNIRecordingState::HardwareAlignedDepth;
 }
 
 const OBDisparityParam &PlaybackDeviceParamManager::getDisparityParam() const {
@@ -77,7 +86,7 @@ bool PlaybackDeviceParamManager::getPreProcessParam(uint16_t colorWidth, uint16_
 
 void PlaybackDeviceParamManager::initDeviceParams() {
     std::vector<uint8_t> rawData   = port_->getRecordedStructData(OB_RAW_DATA_D2C_ALIGN_SUPPORT_PROFILE_LIST);
-    auto itemCount = rawData.size() / sizeof(OBD2CProfile);
+    auto                 itemCount = rawData.size() / sizeof(OBD2CProfile);
     for(uint32_t i = 0; i < itemCount; i++) {
         auto item = reinterpret_cast<OBD2CProfile *>(rawData.data() + i * sizeof(OBD2CProfile));
         d2cProfileList_.push_back(*item);
@@ -97,7 +106,7 @@ void PlaybackDeviceParamManager::initDeviceParams() {
     }
 
     rawData.clear();
-    rawData = port_->getRecordedStructData(OB_RAW_DATA_ALIGN_CALIB_PARAM);
+    rawData   = port_->getRecordedStructData(OB_RAW_DATA_ALIGN_CALIB_PARAM);
     itemCount = rawData.size() / sizeof(OBCameraParam);
     for(uint32_t i = 0; i < itemCount; i++) {
         auto item = reinterpret_cast<OBCameraParam *>(rawData.data() + i * sizeof(OBCameraParam));
@@ -110,12 +119,15 @@ void PlaybackDeviceParamManager::initDeviceParams() {
         imuCalibrationParam_ = *(reinterpret_cast<OBIMUCalibrateParams *>(rawData.data()));
     }
 
-    rawData.clear();
-    rawData = port_->getRecordedStructData(OB_OPENNI_DEPTH_PROCESSOR_PARAM);
-    if(!rawData.empty()) {
-        frameProcessParam_ = *(reinterpret_cast<OpenNIFrameProcessParam *>(rawData.data()));
+    frameProcessParam_ = { 1, 0, 0, 0, 0, 0, 0 };
+    // Only unmarked depth streams may need the original crop and scale applied during playback.
+    if(!hasRecordedOpenNIDepth() && port_->isPropertySupported(OB_OPENNI_DEPTH_PROCESSOR_PARAM)) {
+        rawData = port_->getRecordedStructData(OB_OPENNI_DEPTH_PROCESSOR_PARAM);
+        if(rawData.size() != sizeof(frameProcessParam_)) {
+            THROW_INVALID_DATA_EXCEPTION("Invalid OpenNI depth processor parameters");
+        }
+        std::memcpy(&frameProcessParam_, rawData.data(), sizeof(frameProcessParam_));
     }
 }
-
 
 }  // namespace libobsensor

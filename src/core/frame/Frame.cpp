@@ -359,6 +359,7 @@ void VideoFrame::copyInfoFromOther(std::shared_ptr<const Frame> sourceFrame) {
         pixelType_             = vf->pixelType_;
         availablePixelBitSize_ = vf->availablePixelBitSize_;
         stride_                = vf->stride_;
+        hardwareD2CAligned_    = vf->hardwareD2CAligned_;
     }
 }
 

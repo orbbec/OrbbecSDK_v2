@@ -22,13 +22,20 @@ typedef void (*pfunc_ob_frame_processor_update_config)(ob_frame_processor *proce
 
 typedef ob_frame *(*pfunc_ob_frame_processor_process_frame)(ob_frame_processor *processor, ob_frame *frame, ob_error **error);
 
+enum FrameProcessorStage { Mapped = 1, BeforeGeometry = 2 };
+
+typedef bool (*pfunc_ob_frame_processor_stage_callback)(ob_frame *frame, FrameProcessorStage stage, bool hardwareD2CApplied, void *userData);
+typedef ob_frame *(*pfunc_ob_frame_processor_process_frame_with_stages)(ob_frame_processor *, ob_frame *, pfunc_ob_frame_processor_stage_callback, void *,
+                                                                        ob_error **);
+
 typedef void (*pfunc_ob_destroy_frame_processor)(ob_frame_processor *processor, ob_error **error);
 
 typedef void (*pfunc_ob_destroy_frame_processor_context)(ob_frame_processor_context *context, ob_error **error);
 
 typedef void (*pfunc_ob_frame_processor_set_hardware_d2c_params)(ob_frame_processor *processor, ob_camera_intrinsic target_intrinsic, uint8_t param_index,
                                                                  float depth_scale, int16_t align_left, int16_t align_top, int16_t align_right,
-                                                                 int16_t align_bottom, bool match_target_resolution,bool module_mirror_status, ob_error **error);
+                                                                 int16_t align_bottom, bool match_target_resolution, bool module_mirror_status,
+                                                                 ob_error **error);
 
 typedef void (*pfunc_ob_frame_processor_set_pre_process_param)(ob_frame_processor *processor, ob_d2c_pre_process_param param, ob_error **error);
 

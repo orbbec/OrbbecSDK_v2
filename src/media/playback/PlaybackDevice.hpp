@@ -32,6 +32,11 @@ public:
 
     void fetchProperties();
 
+    bool isOpenNIProcessedRecording() const {
+        return port_->isOpenNIProcessedRecording();
+    }
+    std::vector<uint8_t> getRecordedOpenNIDepthProcessorParams() const;
+
 public:
     virtual void              fetchDeviceInfo() override;
     virtual void              fetchExtensionInfo() override;

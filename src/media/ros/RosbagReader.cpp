@@ -2,6 +2,10 @@
 // Licensed under the MIT License.
 
 #include "RosbagReader.hpp"
+#include "OpenNIRecordingState.hpp"
+#include "component/property/InternalProperty.hpp"
+#include "utils/PublicTypeHelper.hpp"
+#include <limits>
 
 namespace libobsensor {
 const uint64_t INVALID_DURATION = 6ULL * 60ULL * 60ULL * 1000000ULL;  // 6 hours
@@ -14,8 +18,12 @@ RosReader::RosReader(const std::string &filePath) : filePath_(filePath), totalDu
 }
 void RosReader::initView() try {
     file_.open(filePath_, rosbag::BagMode::Read);
-    sensorView_            = std::unique_ptr<rosbag::View>(new rosbag::View(file_, FrameQuery()));
-    sensorIterator_        = sensorView_->begin();
+    sensorView_     = std::unique_ptr<rosbag::View>(new rosbag::View(file_, FrameQuery()));
+    sensorIterator_ = sensorView_->begin();
+    if(sensorIterator_ == sensorView_->end()) {
+        THROW_INVALID_DATA_EXCEPTION("The bag contains no stream frames to play back");
+    }
+
     startTime_             = sensorView_->getBeginTime();
     auto streamingDuration = sensorView_->getEndTime() - sensorView_->getBeginTime();
     for(rosbag::ConnectionInfo const *info: sensorView_->getConnections()) {
@@ -239,7 +247,19 @@ void RosReader::bindStreamProfileExtrinsic() {
         }
 
         if(irStreamProfileItem != streamProfileList_.end() && depthStreamProfileItem != streamProfileList_.end()) {
-            irStreamProfileItem->second->bindSameExtrinsicTo(depthStreamProfileItem->second);
+            const auto state = readOpenNIRecordingState(OB_SENSOR_DEPTH, getPropertyData(openNIRecordingStateProperty(OB_SENSOR_DEPTH)));
+            if(state == OpenNIRecordingState::HardwareAlignedDepth) {
+                // DW/DW2 profile variants share the physical IR-to-Color transform, as in live OpenNI registration.
+                const auto calibration = getPropertyData(OB_RAW_DATA_ALIGN_CALIB_PARAM);
+                if(calibration.size() >= sizeof(OBCameraParam)) {
+                    OBCameraParam original{};
+                    memcpy(&original, calibration.data(), sizeof(original));
+                    irStreamProfileItem->second->bindExtrinsicTo(depthStreamProfileItem->second, original.transform);
+                }
+            }
+            else {
+                irStreamProfileItem->second->bindSameExtrinsicTo(depthStreamProfileItem->second);
+            }
         }
         if(irLeftStreamProfileItem != streamProfileList_.end() && depthStreamProfileItem != streamProfileList_.end()) {
             irLeftStreamProfileItem->second->bindSameExtrinsicTo(depthStreamProfileItem->second);
@@ -399,18 +419,57 @@ std::shared_ptr<Frame> RosReader::createImuFrame(const rosbag::MessageInstance &
 std::shared_ptr<Frame> RosReader::createVideoFrame(const rosbag::MessageInstance &msg) {
     auto                         videoMsgTopic = msg.getTopic();
     sensor_msgs::Image::ConstPtr imagePtr      = msg.instantiate<sensor_msgs::Image>();
-    auto                         frame =
-        libobsensor::FrameFactory::createVideoFrameFromUserBuffer(RosTopic::getFrameTypeIdentifier(videoMsgTopic), convertStringToFormat(imagePtr->encoding),
-                                                                  imagePtr->width, imagePtr->height, (uint8_t *)imagePtr->data.data(), imagePtr->data.size());
+    auto                         frameType     = RosTopic::getFrameTypeIdentifier(videoMsgTopic);
+    auto                         sensorType    = utils::mapFrameTypeToSensorType(frameType);
+    auto                         state         = OpenNIRecordingState::Unspecified;
+
+    if(sensorType == OB_SENSOR_DEPTH || sensorType == OB_SENSOR_IR) {
+        state = readOpenNIRecordingState(sensorType, getPropertyData(openNIRecordingStateProperty(sensorType)));
+    }
+    const auto             format  = convertStringToFormat(imagePtr->encoding);
+    const auto             profile = streamProfileList_.find(utils::mapFrameTypeToStreamType(frameType));
+    std::shared_ptr<Frame> frame;
+    if(state == OpenNIRecordingState::Unspecified) {
+        // Use the standard path for color streams, other device families and older OpenNI recordings without a state marker.
+        frame = FrameFactory::createVideoFrameFromUserBuffer(frameType, format, imagePtr->width, imagePtr->height, const_cast<uint8_t *>(imagePtr->data.data()),
+                                                             imagePtr->data.size());
+    }
+    else {
+        // OpenNI depth and IR frames with a state marker must match the recorded profile and retain their recorded stride.
+        if(profile == streamProfileList_.end()) {
+            THROW_INVALID_DATA_EXCEPTION("Missing OpenNI stream profile in recording");
+        }
+        const auto saved = profile->second->as<VideoStreamProfile>();
+        if(saved->getWidth() != imagePtr->width || saved->getHeight() != imagePtr->height || saved->getFormat() != format) {
+            THROW_INVALID_DATA_EXCEPTION("OpenNI frame does not match the recorded stream profile");
+        }
+        const auto minStride = utils::calcDefaultStrideBytes(format, imagePtr->width);
+        if(imagePtr->height == 0 || minStride == 0 || imagePtr->step < minStride || imagePtr->step > (std::numeric_limits<size_t>::max)() / imagePtr->height) {
+            THROW_INVALID_DATA_EXCEPTION("Invalid OpenNI frame stride or payload length");
+        }
+        const auto maxSize = static_cast<size_t>(imagePtr->height) * imagePtr->step;
+        const auto minSize = maxSize - imagePtr->step + minStride;
+        if(imagePtr->data.size() < minSize || imagePtr->data.size() > maxSize) {
+            THROW_INVALID_DATA_EXCEPTION("Invalid OpenNI frame stride or payload length");
+        }
+        frame = FrameFactory::createVideoFrame(frameType, format, imagePtr->width, imagePtr->height, imagePtr->step);
+        frame->updateData(imagePtr->data.data(), imagePtr->data.size());
+    }
 
     frame->updateMetadata(imagePtr->metadata.data(), imagePtr->metadatasize);
     frame->setNumber(imagePtr->number);
     frame->setTimeStampUsec(imagePtr->timestamp_usec);
     frame->setSystemTimeStampUsec(imagePtr->timestamp_systemusec);
     frame->setGlobalTimeStampUsec(imagePtr->timestamp_globalusec);
-    frame->as<VideoFrame>()->setPixelAvailableBitSize(imagePtr->pixel_bit_size);
-    if(streamProfileList_.count(utils::mapFrameTypeToStreamType(RosTopic::getFrameTypeIdentifier(videoMsgTopic)))) {
-        frame->setStreamProfile(streamProfileList_[utils::mapFrameTypeToStreamType(RosTopic::getFrameTypeIdentifier(videoMsgTopic))]);
+    auto video = frame->as<VideoFrame>();
+    video->setPixelAvailableBitSize(imagePtr->pixel_bit_size);
+    if(state != OpenNIRecordingState::Unspecified && sensorType == OB_SENSOR_DEPTH) {
+        // The same pixel format can carry either disparity or depth. Restore the recorded interpretation.
+        video->setPixelType(state == OpenNIRecordingState::Disparity ? OB_PIXEL_DISPARITY : OB_PIXEL_DEPTH);
+        video->setHardwareD2CAligned(state == OpenNIRecordingState::HardwareAlignedDepth);
+    }
+    if(profile != streamProfileList_.end()) {
+        frame->setStreamProfile(profile->second);
     }
     return frame;
 }

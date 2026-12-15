@@ -6,6 +6,8 @@
 #include "IDevice.hpp"
 #include "frame/FrameQueue.hpp"
 #include "ros/RosbagWriter.hpp"
+#include "ros/OpenNIRecordingState.hpp"
+#include <array>
 #include "component/property/PropertyHelper.hpp"
 
 #include <queue>
@@ -16,6 +18,8 @@
 #include <atomic>
 
 namespace libobsensor {
+
+class OpenNIDisparitySensor;
 
 class RecordDevice : public std::enable_shared_from_this<RecordDevice> {
 public:
@@ -98,12 +102,44 @@ private:
     void writeOpenNIDepthProcessorParams();
     void writeAllProperties();
 
+    template <typename T> void writePropertyValue(uint32_t id, const T &value) {
+        writer_->writeProperty(id, reinterpret_cast<const uint8_t *>(&value), sizeof(value));
+    }
+
+    void initOpenNIRecordingProperties();
+    void endOpenNIRecording();
     void onFrameRecordingCallback(std::shared_ptr<const Frame>);
+    bool captureOpenNIStreamState(OBSensorType sensor, const std::shared_ptr<const VideoFrame> &frame);
+
+    struct RecordingProfile {
+        std::shared_ptr<const VideoStreamProfile> profile;
+        OpenNIRecordingState                      state;
+        float                                     depthUnit;
+        std::array<uint8_t, 11>                   d2cProfile;
+    };
+    struct OpenNIRecordingProperty {
+        int  value       = 0;
+        bool initialized = false;
+        bool recorded    = false;
+    };
+    struct OpenNIRecordingProperties {
+        std::mutex                                  mutex;
+        std::map<uint32_t, OpenNIRecordingProperty> values;
+        std::atomic<bool>                           changed{ false };
+    };
+    std::shared_ptr<OpenNIRecordingProperties> openNIRecordingProperties_;
+    std::weak_ptr<OpenNIDisparitySensor>       openNIDepthSensor_;
+    std::vector<std::weak_ptr<ISensor>>        openNIRecordingSensors_;
+    uint64_t                                   openNIPropertyCallbackToken_ = 0;
+    std::map<OBSensorType, RecordingProfile>   openNIProfiles_;
+    bool                                       openNIRecording_ = false;
+    std::atomic<bool>                          recordingConfigurationChanged_{ false };
 
     void initializeSensorOnce(OBSensorType sensorType);
     void initializeFrameQueueOnce(OBSensorType sensorType, std::shared_ptr<const Frame> frame);
 
     void stopRecord();
+
 private:
     std::shared_ptr<IDevice> device_;
     std::string              filePath_;
