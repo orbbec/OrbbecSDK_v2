@@ -5,6 +5,7 @@
 #include "exception/ObException.hpp"
 #include "logger/Logger.hpp"
 #include "component/property/InternalProperty.hpp"
+#include "common/DeviceSeriesInfo.hpp"
 
 namespace libobsensor {
 
@@ -14,6 +15,20 @@ PlaybackDepthPostFilterParamsManager::PlaybackDepthPostFilterParamsManager(IDevi
 }
 
 PlaybackDepthPostFilterParamsManager::~PlaybackDepthPostFilterParamsManager() noexcept {}
+
+bool PlaybackDepthPostFilterParamsManager::isSupported(IDevice *owner, const std::shared_ptr<PlaybackDevicePort> &port) {
+    // Check for property 4063 first. Older SDKs may omit it even when the firmware supports it.
+    // Skip this optional component so missing parameters do not prevent playback.
+    if(!port->isPropertySupported(OB_RAW_DATA_DEPTH_POST_FILTER_PARAMS)) {
+        return false;
+    }
+
+    // Keep the existing device and firmware restrictions for bags that contain the property.
+    const auto info      = owner->getInfo();
+    const auto fwVersion = owner->getFirmwareVersionInt();
+    return (isDeviceInContainer(DaBaiADevPids, info->vid_, info->pid_) && fwVersion > 10800)
+           || (isDeviceInContainer(G330DevPids, info->vid_, info->pid_) && fwVersion >= 10621);
+}
 
 void PlaybackDepthPostFilterParamsManager::fetchParamFromDevice() {
     std::vector<uint8_t> depthEngineParamData = port_->getRecordedStructData(OB_RAW_DATA_DEPTH_POST_FILTER_PARAMS);
@@ -28,7 +43,7 @@ void PlaybackDepthPostFilterParamsManager::fetchParamFromDevice() {
 
 void PlaybackDepthPostFilterParamsManager::parseFilterParams(const uint8_t *data, const uint16_t dataSize) {
     uint16_t headerSize = static_cast<uint16_t>(sizeof(DepthPostFilterHeader));
-    if(!data && dataSize < headerSize) {
+    if(!data || dataSize < headerSize) {
         THROW_INVALID_PARAM_EXCEPTION("Filter parameter parse error: data size is too small.");
     }
 

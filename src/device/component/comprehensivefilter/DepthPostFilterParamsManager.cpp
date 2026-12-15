@@ -45,7 +45,7 @@ void DepthPostFilterParamsManager::fetchParamFromDevice() {
 
 void DepthPostFilterParamsManager::parseFilterParams(const uint8_t *data, const uint16_t dataSize) {
     uint16_t headerSize = static_cast<uint16_t>(sizeof(DepthPostFilterHeader));
-    if(!data && dataSize < headerSize) {
+    if(!data || dataSize < headerSize) {
         THROW_INVALID_PARAM_EXCEPTION("Filter params parse error: data size is too small.");
     }
 

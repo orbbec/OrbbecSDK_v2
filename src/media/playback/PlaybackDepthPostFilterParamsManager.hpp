@@ -17,6 +17,8 @@ public:
     PlaybackDepthPostFilterParamsManager(IDevice *owner, std::shared_ptr<PlaybackDevicePort> port);
     virtual ~PlaybackDepthPostFilterParamsManager() override;
 
+    static bool isSupported(IDevice *owner, const std::shared_ptr<PlaybackDevicePort> &port);
+
     FalsePositiveFilterParams *getFPFilterParams() override {
         return &fpFilterConfig_;
     }

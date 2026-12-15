@@ -234,16 +234,7 @@ void PlaybackDevice::init() {
         }
     }
 
-    auto fwVersion                = getFirmwareVersionInt();
-    bool isSupportDepthPostFilter = false;
-    if(isDeviceInContainer(DaBaiADevPids, vid, pid) && fwVersion > 10800) {
-        isSupportDepthPostFilter = true;
-    }
-    else if(isDeviceInContainer(G330DevPids, vid, pid) && fwVersion >= 10621) {
-        isSupportDepthPostFilter = true;
-    }
-
-    if(isSupportDepthPostFilter) {
+    if(PlaybackDepthPostFilterParamsManager::isSupported(this, port_)) {
         auto propertyServer         = getComponentT<PropertyServer>(OB_DEV_COMPONENT_PROPERTY_SERVER).get();
         auto vendorPropertyAccessor = getComponentT<PlaybackVendorPropertyAccessor>(OB_DEV_COMPONENT_MAIN_PROPERTY_ACCESSOR).get();
         registerPropertyCondition(propertyServer, OB_RAW_DATA_DEPTH_POST_FILTER_PARAMS, "", "r", vendorPropertyAccessor);
