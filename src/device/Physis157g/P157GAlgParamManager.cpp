@@ -45,14 +45,23 @@ OBCameraParam convertCustomAlignParams(const CustomAlignParams &params) {
     return result;
 }
 
-void scaleIntrinsicToResolution(OBCameraIntrinsic &intrinsic, uint32_t width, uint32_t height) {
-    const float scaleX = static_cast<float>(width) / static_cast<float>(intrinsic.width);
-    const float scaleY = static_cast<float>(height) / static_cast<float>(intrinsic.height);
+bool isFhdCrop(const OBCameraIntrinsic &intrinsic, uint32_t width, uint32_t height) {
+    return intrinsic.width == 1920 && intrinsic.height == 1200 && width == 1920 && height == 1080;
+}
 
-    intrinsic.fx *= scaleX;
-    intrinsic.fy *= scaleY;
-    intrinsic.cx *= scaleX;
-    intrinsic.cy *= scaleY;
+void scaleIntrinsicToResolution(OBCameraIntrinsic &intrinsic, uint32_t width, uint32_t height) {
+    if(isFhdCrop(intrinsic, width, height)) {
+        // The 1080p mode crops 60 rows from each end of the calibrated image.
+        intrinsic.cy -= 60.0f;
+    }
+    else if(static_cast<uint32_t>(intrinsic.width) != width) {
+        // Same-aspect modes scale about pixel centers.
+        const float scale = static_cast<float>(width) / intrinsic.width;
+        intrinsic.fx *= scale;
+        intrinsic.fy *= scale;
+        intrinsic.cx = (intrinsic.cx + 0.5f) * scale - 0.5f;
+        intrinsic.cy = (intrinsic.cy + 0.5f) * scale - 0.5f;
+    }
     intrinsic.width  = static_cast<int16_t>(width);
     intrinsic.height = static_cast<int16_t>(height);
 }
@@ -106,25 +115,28 @@ void P157GAlgParamManager::bindIntrinsic(std::vector<std::shared_ptr<const Strea
             continue;
         }
 
+        const auto width  = videoProfile->getWidth();
+        const auto height = videoProfile->getHeight();
+
         auto paramIter = std::find_if(calibrationCameraParamList_.begin(), calibrationCameraParamList_.end(), [&](const OBCameraParam &param) {
-            return static_cast<uint32_t>(param.rgbIntrinsic.width) == videoProfile->getWidth()
-                   && static_cast<uint32_t>(param.rgbIntrinsic.height) == videoProfile->getHeight();
+            return static_cast<uint32_t>(param.rgbIntrinsic.width) == width && static_cast<uint32_t>(param.rgbIntrinsic.height) == height;
         });
 
         if(paramIter == calibrationCameraParamList_.end()) {
             paramIter = std::find_if(calibrationCameraParamList_.begin(), calibrationCameraParamList_.end(), [&](const OBCameraParam &param) {
-                return static_cast<uint64_t>(param.rgbIntrinsic.width) * videoProfile->getHeight()
-                       == static_cast<uint64_t>(param.rgbIntrinsic.height) * videoProfile->getWidth();
+                const auto &intrinsic = param.rgbIntrinsic;
+                return isFhdCrop(intrinsic, width, height)
+                       || (intrinsic.width > 0 && static_cast<uint64_t>(intrinsic.width) * height == static_cast<uint64_t>(intrinsic.height) * width);
             });
         }
         if(paramIter == calibrationCameraParamList_.end()) {
-            LOG_WARN("No matching camera parameters found for {} stream ({}x{})", profile->getType(), videoProfile->getWidth(), videoProfile->getHeight());
+            LOG_WARN("No matching camera parameters found for {} stream ({}x{})", profile->getType(), width, height);
             continue;
         }
 
         auto intrinsic  = paramIter->rgbIntrinsic;
         auto distortion = paramIter->rgbDistortion;
-        scaleIntrinsicToResolution(intrinsic, videoProfile->getWidth(), videoProfile->getHeight());
+        scaleIntrinsicToResolution(intrinsic, width, height);
 
         intrinsicMgr->registerVideoStreamIntrinsics(profile, intrinsic);
         intrinsicMgr->registerVideoStreamDistortion(profile, distortion);

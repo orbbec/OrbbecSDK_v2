@@ -11,7 +11,6 @@
 #include <cstdlib>
 #include <set>
 
-#include <sys/stat.h>
 #include <unistd.h>
 
 namespace libobsensor {
@@ -37,15 +36,6 @@ std::string executableDirectory() {
     const std::string path(buffer);
     const auto        position = path.find_last_of('/');
     return position == std::string::npos ? std::string() : path.substr(0, position);
-}
-
-// True when the path is an existing directory.
-bool directoryExists(const std::string &path) {
-    if(path.empty()) {
-        return false;
-    }
-    struct stat info {};
-    return ::stat(path.c_str(), &info) == 0 && S_ISDIR(info.st_mode);
 }
 
 // Appends a candidate root when it is not already known.
@@ -125,14 +115,6 @@ stereo::StereoPlatformInfo StereoManager::platform() const {
     return platform_;
 }
 
-std::string StereoManager::modelFilePath(const std::string &fileName) const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if(modelDirectory_.empty()) {
-        return fileName;
-    }
-    return modelDirectory_ + "/" + fileName;
-}
-
 bool StereoManager::ensureLoaded() {
     std::lock_guard<std::mutex> lock(mutex_);
     if(loaded_) {
@@ -199,7 +181,6 @@ bool StereoManager::reload() {
         library_.close();
         packageDirectory_.clear();
         libraryDirectory_.clear();
-        modelDirectory_.clear();
         failureReason_.clear();
     }
     return ensureLoaded();
@@ -266,15 +247,10 @@ bool StereoManager::tryOpenPackage(const std::string &packageDirectory, std::str
 
     packageDirectory_ = packageDirectory;
     libraryDirectory_ = packageDirectory + "/lib";
-    modelDirectory_   = libraryDirectory_ + "/models";
     // The root is the parent of the package directory.
     const auto separator = packageDirectory.find_last_of('/');
     rootDirectory_      = separator == std::string::npos ? std::string() : packageDirectory.substr(0, separator);
     foundRoot           = rootDirectory_;
-
-    if(!directoryExists(modelDirectory_)) {
-        LOG_WARN("{} the package {} has no models directory; the algorithm may fail to load its model", kManagerLogPrefix, packageDirectory_);
-    }
 
     return true;
 }

@@ -26,15 +26,13 @@
 // Nothing above this class knows how the algorithm is packaged or loaded: the
 // filter asks the manager for a model and receives an ordinary C++ object.
 //
-// The algorithm packages are laid out as
+// The SDK opens algorithm libraries at
 //
-//   <stereolib root>/<platform key>/lib/libstereo_model.so
-//   <stereolib root>/<platform key>/lib/models/*.model
+//   <stereolib root>/<platform key>/lib/libstereo_model.so.*
 //
-// with the platform key naming the JetPack release the package was built
-// for, e.g. "nvidia_jetpack6.2" or "nvidia_jetpack7.2". The algorithm
-// resolves its own models relative to the library directory and loads its
-// runtime plugins and its license key from there as well.
+// The platform key names the JetPack release, e.g. "nvidia_jetpack6.2" or
+// "nvidia_jetpack7.2". The algorithm resolves its models and other resources
+// relative to its loaded library.
 // ---------------------------------------------------------------------------
 
 namespace libobsensor {
@@ -68,15 +66,6 @@ public:
     // Directory that holds the algorithm library, e.g.
     // "<root>/nvidia_jetpack7.2/lib".
     const std::string &libraryDirectory() const { return libraryDirectory_; }
-
-    // Directory that holds the algorithm models, e.g.
-    // "<root>/nvidia_jetpack7.2/lib/models".
-    const std::string &modelDirectory() const { return modelDirectory_; }
-
-    // Full path of a bundled model file, e.g.
-    // "<root>/nvidia_jetpack7.2/lib/models/model_medium.model". Returns the bare
-    // file name when the algorithm is not loaded.
-    std::string modelFilePath(const std::string &fileName) const;
 
     // Root that holds the packages of the loaded package.
     const std::string &rootDirectory() const { return rootDirectory_; }
@@ -130,7 +119,6 @@ private:
     std::string         rootDirectory_;
     std::string         packageDirectory_;
     std::string         libraryDirectory_;
-    std::string         modelDirectory_;
     std::string         failureReason_;
 };
 

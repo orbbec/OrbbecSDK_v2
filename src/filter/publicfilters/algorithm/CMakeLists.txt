@@ -50,10 +50,12 @@ foreach(_package_dir ${_stereo_package_dirs})
         continue()
     endif()
 
-    if(NOT EXISTS "${_package_dir}/lib/libstereo_runtime_plugins.so"
-       OR NOT EXISTS "${_package_dir}/lib/stereo.key"
-       OR NOT IS_DIRECTORY "${_package_dir}/lib/models")
+    if(NOT EXISTS "${_package_dir}/lib/libstereo_runtime_plugins.so")
         message(FATAL_ERROR "StereoManager: incomplete stereo algorithm package ${_package_key}")
+    endif()
+    file(GLOB_RECURSE _package_models "${_package_dir}/*.model")
+    if(NOT _package_models)
+        message(FATAL_ERROR "StereoManager: incomplete stereo algorithm models in ${_package_key}")
     endif()
 
     message(STATUS "StereoManager: package ${_package_key} -> ${_stereo_install_root}/${_package_key}")

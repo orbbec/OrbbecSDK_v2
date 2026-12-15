@@ -21,9 +21,18 @@ public:
     void clear() override;
 
 private:
-    uint64_t                                deviceTimeFreq_;
-    uint64_t                                frameTimeFreq_;
+    uint64_t deviceTimeFreq_;
+    uint64_t frameTimeFreq_;
+
+protected:
     std::shared_ptr<IGlobalTimestampFitter> globalTimestampFitter_;
+};
+
+class PhysisGlobalTimestampCalculator : public GlobalTimestampCalculator {
+public:
+    using GlobalTimestampCalculator::GlobalTimestampCalculator;
+
+    void calculate(std::shared_ptr<Frame> frame) override;
 };
 
 class FrameTimestampCalculatorDirectly : public IFrameTimestampCalculator, public DeviceComponentBase {

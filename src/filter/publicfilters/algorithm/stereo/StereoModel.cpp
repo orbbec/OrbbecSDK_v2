@@ -177,6 +177,14 @@ void StereoModel::setDepthTruncation(float truncationDistanceMm) {
     checkStatus(api_->set_depth_truncation(handle_, truncationDistanceMm), "setting the depth truncation");
 }
 
+bool StereoModel::setDepthTruncation(float minMm, float maxMm) {
+    if(!api_ || !stereoDynamicHasField(api_, set_depth_truncation_range) || !api_->set_depth_truncation_range) {
+        return false;
+    }
+    checkStatus(api_->set_depth_truncation_range(handle_, minMm, maxMm), "setting the stereo depth range");
+    return true;
+}
+
 float StereoModel::depthTruncation() const {
     if(!api_ || !stereoDynamicHasField(api_, get_depth_truncation) || !api_->get_depth_truncation) {
         return 0.0F;

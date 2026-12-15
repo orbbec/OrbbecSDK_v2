@@ -32,6 +32,7 @@ public:
 
     bool prepare(uint32_t inputWidth, uint32_t inputHeight, uint32_t outputWidth, uint32_t outputHeight) override;
     void configureStereoModel(OBStereoModelType modelType) override;
+    bool setDepthTruncationRange(bool enable, uint16_t minMm, uint16_t maxMm) override;
     void setStereoRectifyMode(OBStereoRectifyMode mode) override;
     void setStereoCalibration(const OBCameraParam &calibration) override;
     void setTemperatureCompensation(float leftCalibrationTemperature, float rightCalibrationTemperature, float leftCoefficient,
@@ -74,6 +75,8 @@ private:
 
     float confidenceThreshold_;
     float truncationDistanceMm_;
+    float truncationMinMm_ = 0.0f;
+    float truncationMaxMm_ = 0.0f;  // Zero means the custom range is disabled.
 
     uint32_t configuredInputWidth_   = 0;
     uint32_t configuredInputHeight_  = 0;

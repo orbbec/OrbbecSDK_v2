@@ -78,6 +78,7 @@ public:
 
     void  setDepthTruncation(float truncationDistanceMm);
     float depthTruncation() const;
+    bool  setDepthTruncation(float minMm, float maxMm);
 
 private:
     // Throws when the algorithm reports a failure.

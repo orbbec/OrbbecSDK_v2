@@ -353,9 +353,7 @@ OBCameraParam toOBCameraParam(const stereo::StereoCalibration &calibration) {
 }  // namespace
 
 StereoModelFilter::StereoModelFilter()
-    : confidenceThreshold_(stereo::kDefaultConfidenceThreshold),
-      truncationDistanceMm_(kDefaultTruncationDistanceMm),
-      firmwareCameraParam_{} {}
+    : confidenceThreshold_(stereo::kDefaultConfidenceThreshold), truncationDistanceMm_(kDefaultTruncationDistanceMm), firmwareCameraParam_{} {}
 
 StereoModelFilter::~StereoModelFilter() noexcept {
     stopSession();
@@ -383,8 +381,8 @@ void StereoModelFilter::updateConfig(std::vector<std::string> &params) {
     };
 
     // Keep the parameter order aligned with getConfigSchema().
-    const auto confidenceThreshold = readFloat(params[0], "confidence_threshold", 0.0, 256.0);
-    const auto truncationDistance = readFloat(params[1], "truncation_distance_mm", std::numeric_limits<float>::denorm_min(), std::numeric_limits<float>::max());
+    const auto confidenceThreshold  = readFloat(params[0], "confidence_threshold", 0.0, 256.0);
+    const auto truncationDistance   = readFloat(params[1], "truncation_distance_mm", 0.0, std::numeric_limits<float>::max());
     const bool rectifiedColorOutput = readBool(params[2], "rectified_color_output");
     const bool colorOutput          = readBool(params[3], "color_output");
     const bool preRectifiedLeft     = readBool(params[4], "pre_rectified_left_output");
@@ -457,7 +455,7 @@ void StereoModelFilter::configureStereoModel(OBStereoModelType modelType) {
         return;
     }
 
-    modelType_   = modelType;
+    modelType_ = modelType;
     stereoModel_.reset();
     initialized_ = false;
 }
@@ -477,9 +475,39 @@ void StereoModelFilter::setTemperatureCompensation(float leftCalibrationTemperat
     initialized_ = false;
 }
 
+bool StereoModelFilter::setDepthTruncationRange(bool enable, uint16_t minMm, uint16_t maxMm) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if(!stereoModel_) {
+        return false;
+    }
+
+    if(!enable) {
+        if(truncationMaxMm_ > 0.0f) {
+            stereoModel_->setDepthTruncation(truncationDistanceMm_);
+            truncationMinMm_ = 0.0f;
+            truncationMaxMm_ = 0.0f;
+        }
+        return true;
+    }
+
+    float minDepth = minMm;
+    float maxDepth = maxMm;
+    if(minMm >= maxMm) {
+        // Match ThresholdFilter's empty range with a positive limit that rounds to zero mm.
+        minDepth = 0.0f;
+        maxDepth = 0.25f;
+    }
+    if(!stereoModel_->setDepthTruncation(minDepth, maxDepth)) {
+        return false;
+    }
+    truncationMinMm_ = minDepth;
+    truncationMaxMm_ = maxDepth;
+    return true;
+}
+
 const std::string &StereoModelFilter::getConfigSchema() const {
     static const std::string schema = "confidence_threshold, float, 0, 256, 1, 179, Confidence threshold applied to depth/disparity output\n"
-                                      "truncation_distance_mm, float, 1, 3.402823466e+38, 1, 10000, Max valid depth distance in mm\n"
+                                      "truncation_distance_mm, float, 0, 3.402823466e+38, 1, 10000, Max valid depth distance in mm (0 disables)\n"
                                       "rectified_color_output, bool, false, true, 1, true, Emit rectified left/right Color frames\n"
                                       "color_output, bool, false, true, 1, true, Enable Color frame readback and packing\n"
                                       "pre_rectified_left_output, bool, false, true, 1, false, Select left RGB before undistortion at the output resolution\n"
@@ -627,7 +655,9 @@ bool StereoModelFilter::ensureInitialized() {
                  runtimeInputHeight, configuredOutputWidth_, configuredOutputHeight_, static_cast<uint32_t>(rectifyMode_));
         stereoModel_->prepare(calibration, options);
         stereoModel_->setConfidenceThreshold(confidenceThreshold_);
-        stereoModel_->setDepthTruncation(truncationDistanceMm_);
+        if(truncationMaxMm_ == 0.0f || !stereoModel_->setDepthTruncation(truncationMinMm_, truncationMaxMm_)) {
+            stereoModel_->setDepthTruncation(truncationDistanceMm_);
+        }
     }
     catch(const std::exception &e) {
         LOG_ERROR("Failed to prepare stereo model: input={}x{}, output={}x{}, error={}", runtimeInputWidth, runtimeInputHeight, configuredOutputWidth_,
@@ -773,8 +803,8 @@ std::shared_ptr<Frame> StereoModelFilter::executePreparedTask(const PreparedTask
         rightInput.width      = static_cast<int>(inputWidth);
         rightInput.height     = static_cast<int>(inputHeight);
         rightInput.byte_count = inputYuyvBytes;
-        stereoModel_->rectifyYuyv(leftInput, rightInput, rectifiedLeftDevice_, rectifiedRightDevice_,
-                                  needPreRectified ? preRectifiedLeftDevice_ : nullptr, needPreRectified ? preRectifiedRightDevice_ : nullptr);
+        stereoModel_->rectifyYuyv(leftInput, rightInput, rectifiedLeftDevice_, rectifiedRightDevice_, needPreRectified ? preRectifiedLeftDevice_ : nullptr,
+                                  needPreRectified ? preRectifiedRightDevice_ : nullptr);
         if(needRectifiedColor) {
             stereoModel_->cudaDataToCpu(task.preRectifiedLeft ? preRectifiedLeftDevice_ : rectifiedLeftDevice_,
                                         task.preRectifiedRight ? preRectifiedRightDevice_ : rectifiedRightDevice_, workerRectifiedLeftRgb_.data(),
@@ -807,8 +837,7 @@ std::shared_ptr<Frame> StereoModelFilter::executePreparedTask(const PreparedTask
         }
 
         try {
-            stereoModel_->inferDisp(rectifiedLeftDevice_, rectifiedRightDevice_, inferBytes, depthData, confData, expectedPixels,
-                                    !task.outputDisparity, true);
+            stereoModel_->inferDisp(rectifiedLeftDevice_, rectifiedRightDevice_, inferBytes, depthData, confData, expectedPixels, !task.outputDisparity, true);
         }
         catch(const std::exception &e) {
             LOG_ERROR_INTVL("Stereo inference failed: {}", e.what());

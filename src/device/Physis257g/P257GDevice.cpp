@@ -13,8 +13,10 @@
 #include "P257GSharedColorStreamManager.hpp"
 #include "P257GFrameMetadataParserContainer.hpp"
 #include "InternalTypes.hpp"
+#include "utils/StringUtils.hpp"
 #include "utils/Utils.hpp"
 #include "environment/EnvConfig.hpp"
+#include "frame/FrameFactory.hpp"
 #include "stream/StreamProfileFactory.hpp"
 #include "sensor/video/VideoSensor.hpp"
 #include "sensor/imu/AccelSensor.hpp"
@@ -22,6 +24,7 @@
 #include "sensor/imu/ImuStreamer.hpp"
 #include "sensor/imu/ImuCalculator.hpp"
 #include "FilterFactory.hpp"
+#include "FilterDecorator.hpp"
 #include "exception/ObException.hpp"
 
 #include "component/metadata/FrameMetadataParserContainer.hpp"
@@ -42,6 +45,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <mutex>
 
 namespace libobsensor {
 namespace {
@@ -51,6 +55,89 @@ constexpr uint8_t  GMSL_INTERFACE_COLOR_RIGHT = 6;
 constexpr uint16_t GMSL_MAX_CMD_DATA_SIZE     = 232;
 
 constexpr float P257G_DEPTH_UNIT_MM = 1.0f;
+
+class StereoFilter : public FilterDecorator {
+public:
+    StereoFilter(const std::shared_ptr<IFilter> &thresholdFilter, const std::shared_ptr<P257GStereoAlgorithmManager> &stereoAlgorithm)
+        : FilterDecorator(thresholdFilter->getName(), thresholdFilter), stereoAlgorithm_(stereoAlgorithm) {
+        FilterDecorator::enable(thresholdFilter->isEnabled());
+    }
+
+    ~StereoFilter() noexcept override {
+        reset();
+    }
+
+    const std::string &getConfigSchema() const override {
+        static const std::string schema =
+            FilterDecorator::getConfigSchema() + "\npost_processing_enabled, bool, false, true, 1, true, Viewer post-processing state";
+        return schema;
+    }
+
+    void enable(bool enabled) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        applyRange(enabled, postProcessingEnabled_);
+        FilterDecorator::enable(enabled);
+    }
+
+    void setConfigValue(const std::string &name, double value) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if(name == "post_processing_enabled") {
+            applyRange(isEnabled(), value != 0.0);
+            return;
+        }
+        thresholdFilter().setConfigValue(name, value);
+        applyRange(isEnabled(), postProcessingEnabled_);
+    }
+
+    double getConfigValue(const std::string &name) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return name == "post_processing_enabled" ? postProcessingEnabled_ : thresholdFilter().getConfigValue(name);
+    }
+
+    void updateConfig(std::vector<std::string> &params) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto                        range                 = params;
+        bool                        postProcessingEnabled = postProcessingEnabled_;
+        if(range.size() == 3) {
+            if(!utils::string::cvt2Boolean(range.back(), postProcessingEnabled)) {
+                THROW_INVALID_PARAM_EXCEPTION("Invalid post-processing state");
+            }
+            range.pop_back();
+        }
+        getBaseFilter()->updateConfig(range);
+        applyRange(isEnabled(), postProcessingEnabled);
+    }
+
+    std::shared_ptr<Frame> process(std::shared_ptr<const Frame> frame) override {
+        if(!isEnabled()) {
+            return FrameFactory::createFrameFromOtherFrame(frame, true);
+        }
+        // The stereo algorithm applies the range before frames reach the filter.
+        return std::const_pointer_cast<Frame>(frame);
+    }
+
+private:
+    IFilter &thresholdFilter() const {
+        return static_cast<IFilter &>(*getBaseFilter());
+    }
+
+    void applyRange(bool enabled, bool postProcessingEnabled) {
+        const bool active = enabled && postProcessingEnabled;
+        if(active || (isEnabled() && postProcessingEnabled_)) {
+            const auto stereoAlgorithm = stereoAlgorithm_.lock();
+            const auto minMm           = static_cast<uint16_t>(thresholdFilter().getConfigValue("min"));
+            const auto maxMm           = static_cast<uint16_t>(thresholdFilter().getConfigValue("max"));
+            if(!stereoAlgorithm || !stereoAlgorithm->setStereoDepthTruncation(active, minMm, maxMm)) {
+                THROW_IO_EXCEPTION("Failed to apply stereo depth truncation");
+            }
+        }
+        postProcessingEnabled_ = postProcessingEnabled;
+    }
+
+    std::weak_ptr<P257GStereoAlgorithmManager> stereoAlgorithm_;
+    std::mutex                                 mutex_;
+    bool                                       postProcessingEnabled_ = true;
+};
 
 class P257GStereoAlgorithmPropertyAccessor : public IBasicPropertyAccessor {
 public:
@@ -107,7 +194,7 @@ public:
             return;
         }
 
-        memset(range, 0, sizeof(OBPropertyRange));
+        std::memset(range, 0, sizeof(OBPropertyRange));
         switch(propertyId) {
         case OB_PROP_DEPTH_UNIT_FLEXIBLE_ADJUSTMENT_FLOAT:
             range->min.floatValue  = 0.5f;
@@ -142,6 +229,7 @@ public:
 private:
     IDevice *device_;
 };
+
 }  // namespace
 
 P257GDevice::P257GDevice(const std::shared_ptr<const IDeviceEnumInfo> &info) : DeviceBase(info), isGmslDevice_(info->getConnectionType() == "GMSL2") {
@@ -173,8 +261,11 @@ void P257GDevice::init() {
     auto sensorStreamStrategy = std::make_shared<P257GSensorStreamStrategy>(this);
     registerComponent(OB_DEV_COMPONENT_SENSOR_STREAM_STRATEGY, sensorStreamStrategy);
 
-    const std::vector<OBMultiDeviceSyncMode> supportedSyncModes     = { OB_MULTI_DEVICE_SYNC_MODE_STANDALONE, OB_MULTI_DEVICE_SYNC_MODE_SECONDARY };
-    auto                                     deviceSyncConfigurator = std::make_shared<DeviceSyncConfigurator>(this, supportedSyncModes);
+    std::vector<OBMultiDeviceSyncMode> supportedSyncModes = { OB_MULTI_DEVICE_SYNC_MODE_STANDALONE, OB_MULTI_DEVICE_SYNC_MODE_SECONDARY };
+    if(getFirmwareVersionInt() >= 10664) {
+        supportedSyncModes.push_back(OB_MULTI_DEVICE_SYNC_MODE_HARDWARE_TRIGGERING);
+    }
+    auto deviceSyncConfigurator = std::make_shared<DeviceSyncConfigurator>(this, supportedSyncModes);
     registerComponent(OB_DEV_COMPONENT_DEVICE_SYNC_CONFIGURATOR, deviceSyncConfigurator);
 
     auto deviceClockSynchronizer = std::make_shared<DeviceClockSynchronizer>(this);
@@ -406,7 +497,7 @@ void P257GDevice::initSensorList() {
                 auto videoFrameTimestampCalculator = videoFrameTimestampCalculatorCreator_();
                 sensor->setFrameTimestampCalculator(videoFrameTimestampCalculator);
 
-                auto globalFrameTimestampCalculator = std::make_shared<GlobalTimestampCalculator>(this, deviceTimeFreq_, frameTimeFreq_);
+                auto globalFrameTimestampCalculator = std::make_shared<PhysisGlobalTimestampCalculator>(this, deviceTimeFreq_, frameTimeFreq_);
                 sensor->setGlobalTimestampCalculator(globalFrameTimestampCalculator);
 
                 std::shared_ptr<IFrameMetadataModifier> metadataModifier;
@@ -451,7 +542,7 @@ void P257GDevice::initSensorList() {
                 auto videoFrameTimestampCalculator = videoFrameTimestampCalculatorCreator_();
                 sensor->setFrameTimestampCalculator(videoFrameTimestampCalculator);
 
-                auto globalFrameTimestampCalculator = std::make_shared<GlobalTimestampCalculator>(this, deviceTimeFreq_, frameTimeFreq_);
+                auto globalFrameTimestampCalculator = std::make_shared<PhysisGlobalTimestampCalculator>(this, deviceTimeFreq_, frameTimeFreq_);
                 sensor->setGlobalTimestampCalculator(globalFrameTimestampCalculator);
 
                 std::shared_ptr<IFrameMetadataModifier> metadataModifier;
@@ -511,7 +602,7 @@ void P257GDevice::initSensorList() {
                 auto videoFrameTimestampCalculator = videoFrameTimestampCalculatorCreator_();
                 sensor->setFrameTimestampCalculator(videoFrameTimestampCalculator);
 
-                auto globalFrameTimestampCalculator = std::make_shared<GlobalTimestampCalculator>(this, deviceTimeFreq_, frameTimeFreq_);
+                auto globalFrameTimestampCalculator = std::make_shared<PhysisGlobalTimestampCalculator>(this, deviceTimeFreq_, frameTimeFreq_);
                 sensor->setGlobalTimestampCalculator(globalFrameTimestampCalculator);
 
                 std::shared_ptr<IFrameMetadataModifier> metadataModifier;
@@ -574,7 +665,7 @@ void P257GDevice::initSensorList() {
                 auto videoFrameTimestampCalculator = videoFrameTimestampCalculatorCreator_();
                 sensor->setFrameTimestampCalculator(videoFrameTimestampCalculator);
 
-                auto globalFrameTimestampCalculator = std::make_shared<GlobalTimestampCalculator>(this, deviceTimeFreq_, frameTimeFreq_);
+                auto globalFrameTimestampCalculator = std::make_shared<PhysisGlobalTimestampCalculator>(this, deviceTimeFreq_, frameTimeFreq_);
                 sensor->setGlobalTimestampCalculator(globalFrameTimestampCalculator);
 
                 auto depthMdParserContainer = getComponentT<IFrameMetadataParserContainer>(OB_DEV_COMPONENT_DEPTH_FRAME_METADATA_CONTAINER);
@@ -616,7 +707,7 @@ void P257GDevice::initSensorList() {
                 auto videoFrameTimestampCalculator = videoFrameTimestampCalculatorCreator_();
                 sensor->setFrameTimestampCalculator(videoFrameTimestampCalculator);
 
-                auto globalFrameTimestampCalculator = std::make_shared<GlobalTimestampCalculator>(this, deviceTimeFreq_, frameTimeFreq_);
+                auto globalFrameTimestampCalculator = std::make_shared<PhysisGlobalTimestampCalculator>(this, deviceTimeFreq_, frameTimeFreq_);
                 sensor->setGlobalTimestampCalculator(globalFrameTimestampCalculator);
 
                 auto depthMdParserContainer = getComponentT<IFrameMetadataParserContainer>(OB_DEV_COMPONENT_DEPTH_FRAME_METADATA_CONTAINER);
@@ -922,10 +1013,9 @@ std::vector<std::shared_ptr<IFilter>> P257GDevice::createRecommendedPostProcessi
         if(filterFactory->isFilterCreatorExists("ThresholdFilter")) {
             auto thresholdFilter = filterFactory->createFilter("ThresholdFilter");
             if(thresholdFilter) {
-                std::vector<std::string> params = { "0", "10000" };
-                thresholdFilter->updateConfig(params);
                 thresholdFilter->enable(false);
-                depthFilterList.push_back(thresholdFilter);
+                const auto stereoAlgorithm = getComponentT<P257GStereoAlgorithmManager>(OB_DEV_COMPONENT_STEREO_ALGORITHM_MANAGER);
+                depthFilterList.push_back(std::make_shared<StereoFilter>(thresholdFilter, stereoAlgorithm.get()));
             }
         }
 

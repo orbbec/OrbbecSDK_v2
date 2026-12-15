@@ -34,6 +34,7 @@ public:
     void                setStereoRectifyMode(OBStereoRectifyMode mode) override;
     OBStereoRectifyMode getStereoRectifyMode() const override;
 
+    bool setStereoDepthTruncation(bool enable, uint16_t minMm, uint16_t maxMm);
     void setConfidenceThreshold(int threshold);
     int  getConfidenceThreshold() const;
     void setOutputDisparity(bool enabled);
@@ -68,7 +69,6 @@ private:
     OBStereoRectifyMode stereoModelRectifyMode_ = OB_STEREO_RECTIFY_MODE_CROP;
 
     float stereoModelConfidenceThreshold_  = 10.0f;
-    float stereoModelTruncationDistanceMm_ = 10000.0f;
 
     bool leftRectifyOutput_  = false;
     bool rightRectifyOutput_ = false;

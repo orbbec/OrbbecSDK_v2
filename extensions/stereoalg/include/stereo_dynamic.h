@@ -12,9 +12,9 @@ typedef struct StereoDynamicModel StereoDynamicModel;
 
 enum { STEREO_DYNAMIC_ABI_V1 = 1 };
 enum StereoDynamicResolution { STEREO_FHD1200 = 1, STEREO_SVGA600 = 2, STEREO_FHD1080 = 3, STEREO_HD720 = 4, STEREO_W848H480 = 5, STEREO_VGA480 = 6, STEREO_ASYM1280 = 7, STEREO_ASYM640 = 8 };
-enum StereoDynamicMode { STEREO_CROP = 0, STEREO_PRESERVE = 1, STEREO_CROP_MAX = 2 };
+enum StereoDynamicMode { STEREO_CROP = 0, STEREO_PRESERVE = 1, STEREO_CROP_MAX = 2, STEREO_FISHEYE_EQUIDISTANT = 3 };
 enum StereoDynamicDistortion { STEREO_K6 = 0, STEREO_KB = 1, STEREO_DISTORTION_AUTO = 2 };
-enum StereoDynamicModelSize { STEREO_SMALL = 0, STEREO_MEDIUM = 1, STEREO_LARGE = 2, STEREO_STOAT = 3 };
+enum StereoDynamicModelSize { STEREO_SMALL = 0, STEREO_MEDIUM = 1, STEREO_LARGE = 2, STEREO_STOAT = 3, STEREO_PRO_INT8 = 4, STEREO_PRO_FP16 = 5 };
 
 typedef struct StereoDynamicCamera {
     int32_t width, height;
@@ -103,6 +103,11 @@ typedef struct StereoDynamicApiV1 {
     int (*apply_confidence_u8)(float *, const uint8_t *, size_t, uint8_t);
     int (*apply_confidence_device_f32)(float *, const float *, size_t, float);
     int (*apply_confidence_device_u8)(float *, const uint8_t *, size_t, uint8_t);
+    /* R31 extensions. Check struct_size before using these entries. */
+    int (*set_depth_truncation_range)(StereoDynamicModel *, float min_mm, float max_mm);
+    int (*get_depth_truncation_range)(StereoDynamicModel *, float *min_mm, float *max_mm);
+    int (*set_depth_truncation_enabled)(StereoDynamicModel *, int enabled);
+    int (*get_depth_truncation_enabled)(StereoDynamicModel *, int *enabled);
 } StereoDynamicApiV1;
 
 typedef const StereoDynamicApiV1 *(*StereoGetDynamicApiFn)(uint32_t requested_version);

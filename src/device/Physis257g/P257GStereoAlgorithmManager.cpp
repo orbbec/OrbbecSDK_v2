@@ -124,15 +124,19 @@ OBStereoRectifyMode P257GStereoAlgorithmManager::getStereoRectifyMode() const {
     return stereoModelRectifyMode_;
 }
 
+bool P257GStereoAlgorithmManager::setStereoDepthTruncation(bool enable, uint16_t minMm, uint16_t maxMm) {
+    std::lock_guard<std::mutex> lock(stereoModelMutex_);
+    if(!stereoModelFilter_) {
+        return false;
+    }
+
+    return getController(stereoModelFilter_)->setDepthTruncationRange(enable, minMm, maxMm);
+}
+
 void P257GStereoAlgorithmManager::loadConfiguration() {
     const auto envConfig  = EnvConfig::getInstance();
     const auto deviceName = getDeviceName(owner_);
     const auto devicePath = "Device." + deviceName + ".";
-
-    float truncationDistance = stereoModelTruncationDistanceMm_;
-    if(envConfig->getFloatValue(devicePath + "Depth.TruncationDistanceMm", truncationDistance) && truncationDistance > 0.0f) {
-        stereoModelTruncationDistanceMm_ = truncationDistance;
-    }
 
     envConfig->getBooleanValue(devicePath + "LeftColor.RectifyOutput", leftRectifyOutput_);
     envConfig->getBooleanValue(devicePath + "RightColor.RectifyOutput", rightRectifyOutput_);
@@ -278,17 +282,11 @@ bool P257GStereoAlgorithmManager::createStereoModel() {
     }
 
     try {
-        // Values follow the StereoModelFilter config schema.
-        const bool               rectifiedColorOutput = leftRectifyOutput_ || rightRectifyOutput_;
-        std::vector<std::string> config               = { std::to_string(stereoModelConfidenceThreshold_),
-                                                          std::to_string(stereoModelTruncationDistanceMm_),
-                                                          rectifiedColorOutput ? "1" : "0",
-                                                          "0",
-                                                          "0",
-                                                          "0",
-                                                          "1",
-                                            outputDisparity_ ? "1" : "0" };
-        stereoModelFilter_->updateConfig(config);
+        stereoModelFilter_->setConfigValue("confidence_threshold", stereoModelConfidenceThreshold_);
+        stereoModelFilter_->setConfigValue("truncation_distance_mm", 0.0);
+        stereoModelFilter_->setConfigValue("rectified_color_output", leftRectifyOutput_ || rightRectifyOutput_);
+        stereoModelFilter_->setConfigValue("color_output", false);
+        stereoModelFilter_->setConfigValueSync("output_disparity", outputDisparity_);
         getController(stereoModelFilter_)->setStereoRectifyMode(stereoModelRectifyMode_);
     }
     catch(...) {

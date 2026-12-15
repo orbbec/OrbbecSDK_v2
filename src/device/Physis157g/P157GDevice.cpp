@@ -65,8 +65,11 @@ void P157GDevice::init() {
     auto algParamManager = std::make_shared<P157GAlgParamManager>(this);
     registerComponent(OB_DEV_COMPONENT_ALG_PARAM_MANAGER, algParamManager);
 
-    const std::vector<OBMultiDeviceSyncMode> supportedSyncModes     = { OB_MULTI_DEVICE_SYNC_MODE_STANDALONE, OB_MULTI_DEVICE_SYNC_MODE_SECONDARY };
-    auto                                     deviceSyncConfigurator = std::make_shared<DeviceSyncConfigurator>(this, supportedSyncModes);
+    std::vector<OBMultiDeviceSyncMode> supportedSyncModes = { OB_MULTI_DEVICE_SYNC_MODE_STANDALONE, OB_MULTI_DEVICE_SYNC_MODE_SECONDARY };
+    if(getFirmwareVersionInt() >= 10102) {
+        supportedSyncModes.push_back(OB_MULTI_DEVICE_SYNC_MODE_HARDWARE_TRIGGERING);
+    }
+    auto deviceSyncConfigurator = std::make_shared<DeviceSyncConfigurator>(this, supportedSyncModes);
     registerComponent(OB_DEV_COMPONENT_DEVICE_SYNC_CONFIGURATOR, deviceSyncConfigurator);
 
     // Register device clock synchronizer
@@ -188,7 +191,7 @@ void P157GDevice::initSensorList() {
                 sensor->setFrameTimestampCalculator(frameTimestampCalculator);
 
                 // Global timestamp calculator
-                auto globalFrameTimestampCalculator = std::make_shared<GlobalTimestampCalculator>(this, deviceTimeFreq_, frameTimeFreq_);
+                auto globalFrameTimestampCalculator = std::make_shared<PhysisGlobalTimestampCalculator>(this, deviceTimeFreq_, frameTimeFreq_);
                 sensor->setGlobalTimestampCalculator(globalFrameTimestampCalculator);
 
                 auto metadataModifier = std::make_shared<P157GMetadataModifier>(this);

@@ -47,6 +47,16 @@ void GlobalTimestampCalculator::calculate(std::shared_ptr<Frame> frame) {
 
 void GlobalTimestampCalculator::clear() {}
 
+void PhysisGlobalTimestampCalculator::calculate(std::shared_ptr<Frame> frame) {
+    // The GMSL backend supplies Physis video frame timestamps in host realtime.
+    // Copy that value directly because the fitter expects device-clock timestamps.
+    if(!globalTimestampFitter_->isEnabled()) {
+        frame->setGlobalTimeStampUsec(0);
+        return;
+    }
+    frame->setGlobalTimeStampUsec(frame->getTimeStampUsec());
+}
+
 FrameTimestampCalculatorDirectly::FrameTimestampCalculatorDirectly(IDevice *device, uint64_t clockFreq) : DeviceComponentBase(device), clockFreq_(clockFreq) {}
 
 void FrameTimestampCalculatorDirectly::calculate(std::shared_ptr<Frame> frame) {

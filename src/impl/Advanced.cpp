@@ -58,6 +58,10 @@ HANDLE_EXCEPTIONS_AND_RETURN(OB_STATUS_ERROR, device, mode_name)
 ob_depth_work_mode_list *ob_device_get_depth_work_mode_list(const ob_device *device, ob_error **error) BEGIN_API_CALL {
     VALIDATE_NOT_NULL(device);
 
+    if(!device->device->isComponentExists(libobsensor::OB_DEV_COMPONENT_DEPTH_WORK_MODE_MANAGER)) {
+        return new ob_depth_work_mode_list();
+    }
+
     auto workModeMgr   = device->device->getComponentT<libobsensor::IDepthWorkModeManager>(libobsensor::OB_DEV_COMPONENT_DEPTH_WORK_MODE_MANAGER);
     auto workModeList  = workModeMgr->getDepthWorkModeList();
     auto impl          = new ob_depth_work_mode_list();

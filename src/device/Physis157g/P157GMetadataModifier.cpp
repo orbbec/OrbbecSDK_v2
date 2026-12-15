@@ -37,9 +37,9 @@ void P157GMetadataModifier::modify(std::shared_ptr<Frame> frame) {
             metadata.gain_level = static_cast<uint16_t>(gainReg * 2);
             metadata.exposure   = 0;
             if(fps > 0) {
-                // Exposure uses 16 register units per line and is reported in 100 us units.
+                // Exposure uses 16 register units per line and is reported in microseconds.
                 const auto frameTiming = fps * vts;
-                metadata.exposure      = ((exposureReg / 16) * 10000U + frameTiming / 2) / frameTiming;
+                metadata.exposure      = ((exposureReg / 16) * 1000000U + frameTiming / 2) / frameTiming;
             }
             else {
                 LOG_WARN_INTVL("Invalid frame rate; exposure conversion skipped.");
