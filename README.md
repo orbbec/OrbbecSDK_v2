@@ -100,6 +100,17 @@ Here is the device support list of OrbbecSDK v1 (v1.x) and Orbbec SDK v2 (v2.x):
       <td>recommended for new designs</td>
     </tr>
     <tr>
+      <td rowspan="2" style="text-align: center; font-weight: bold;">Physis</td>
+      <td>Physis 157g</td>
+      <td>not supported</td>
+      <td>recommended for new designs</td>
+    </tr>
+    <tr>
+      <td>Physis 257g</td>
+      <td>not supported</td>
+      <td>recommended for new designs</td>
+    </tr>
+    <tr>
       <td rowspan="5" style="text-align: center; font-weight: bold;">Gemini 2</td>
       <td>Gemini 2</td>
       <td>full maintenance</td>
@@ -236,7 +247,7 @@ Already upgraded devices and future upgrade schedule:
 
 | **Already Upgraded Devices** | **Future Upgrade Schedule** |
 |---|---|
-| - Astra Mini S Pro<br>- Astra Mini Pro | - Gemini E, Gemini UW, Gemini EW<br>- DaBai Max, DaBai Max Pro<br>- DaBai DW, DaBai DCW, DaBai DCW2, DaBai DW2 |
+| - Astra Mini S Pro<br>- Astra Mini Pro<br>- DaBai Max, DaBai Max Pro<br>- DaBai DCW2, DaBai DW2<br>- DaBai DW | - Gemini EW, Gemini E<br>- Gemini UW<br>- DaBai DCW |
 
 #### OpenNI-to-UVC Firmware Upgrade Tool
 Orbbec provides a dedicated [firmware upgrade tool](https://github.com/orbbec/OrbbecFirmware) that enables devices to switch from the OpenNI protocol to the UVC protocol.
@@ -280,6 +291,8 @@ After upgrading to the UVC protocol, these devices will have a firmware major ve
 | Gemini 335Lg      | 1.3.46                       |        1.8.10                       |
 | Gemini 338Lg      | 1.8.17                       |        1.8.17                       |
 | Gemini 338Le      | 1.8.17                       |        1.8.17                       |
+| Physis 157g       | 1.1.2                        |        1.1.2                        |
+| Physis 257g       | 1.6.63                       |        1.6.63                       |
 | Femto Bolt        | 1.1.2                  |              1.1.3                       |
 | Femto Mega        | 1.3.0                  |              1.3.1                       |
 | Femto Mega I        | 2.0.4                  |            2.0.5                     |
